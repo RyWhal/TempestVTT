@@ -71,7 +71,6 @@ Storage setup is handled in `002_storage_setup.sql`, and admin/global asset sche
 - `src/components/gm/*`: GM tools (maps, characters, NPCs, fog controls, exports, global assets).
 - `src/components/chat/*`: chat UI.
 - `src/components/dice/*`: dice roller, roll log, and lazy-loaded 3D map roll overlay.
-- `src/components/inventory/*`: character inventory interactions.
 - `src/components/admin/*`: admin login/dashboard/asset creation.
 
 ## 3D dice on the map
