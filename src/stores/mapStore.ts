@@ -277,7 +277,6 @@ export const useMapStore = create<MapState>()((set, get) => ({
         npcInstances,
         selectedTokenId: null,
         selectedTokenType: null,
-        selectedTokenKeys: [],
       };
     });
     // Auto-fit map to view when a new map is activated

@@ -150,8 +150,8 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
 
-    if (newPassword.length < 8) {
-      showToast('Password must be at least 8 characters', 'error');
+    if (newPassword.length < 12) {
+      showToast('Password must be at least 12 characters', 'error');
       return;
     }
 
@@ -467,7 +467,7 @@ export const AdminDashboard: React.FC = () => {
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  helperText="Minimum 8 characters"
+                  helperText="Minimum 12 characters"
                 />
                 <Input
                   label="Confirm New Password"

@@ -9,6 +9,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { useMapStore } from '../../stores/mapStore';
+import { getTokenPixelSize } from '../../lib/tokenSizing';
 import { useIsGM, useSessionStore } from '../../stores/sessionStore';
 import { useCharacters } from '../../hooks/useCharacters';
 import { useNPCs } from '../../hooks/useNPCs';
@@ -49,6 +50,8 @@ const TokenPopoverContent: React.FC = () => {
   const characters = useMapStore((state) => state.characters);
   const npcInstances = useMapStore((state) => state.npcInstances);
 
+  const activeMap = useMapStore((state) => state.activeMap);
+  const tokenPositionsByMap = useMapStore((state) => state.tokenPositionsByMap);
   const viewportScale = useMapStore((state) => state.viewportScale);
   const viewportX = useMapStore((state) => state.viewportX);
   const viewportY = useMapStore((state) => state.viewportY);
@@ -79,8 +82,10 @@ const TokenPopoverContent: React.FC = () => {
     if (!char) return null;
     tokenName = char.name;
     tokenSize = char.size;
-    posX = char.positionX;
-    posY = char.positionY;
+    // PCs are placed per map; prefer this map's placement over the base position.
+    const placement = activeMap ? tokenPositionsByMap[activeMap.id]?.characters[char.id] : undefined;
+    posX = placement?.x ?? char.positionX;
+    posY = placement?.y ?? char.positionY;
     rawNotes = char.notes || '';
     isMyPC = Boolean(!char.claimedByUsername || char.claimedByUsername === currentUser?.username);
   } else {
@@ -108,8 +113,15 @@ const TokenPopoverContent: React.FC = () => {
   );
   const currentPhase = existingInitiativeEntry?.phase || 'fast';
 
-  // Position popover centered above token on map
-  const screenX = viewportX + posX * viewportScale;
+  // Position popover centered above the token. Token coordinates are the
+  // top-left corner, so shift by half the token's width to reach its centre.
+  const tokenPixelSize = getTokenPixelSize({
+    gridCellSize: activeMap?.gridCellSize ?? 0,
+    tokenSizeOverrideEnabled: activeMap?.tokenSizeOverrideEnabled ?? false,
+    mediumTokenSizePx: activeMap?.mediumTokenSizePx ?? null,
+    size: tokenSize,
+  });
+  const screenX = viewportX + (posX + tokenPixelSize / 2) * viewportScale;
   const screenY = viewportY + posY * viewportScale;
 
   const saveHp = (edit: (hp: ReturnType<typeof parseNPCHp>) => { hp: number; maxHp: number }) =>

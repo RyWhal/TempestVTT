@@ -195,6 +195,13 @@ Existing Stormlight databases that previously enabled the extracted campaign sch
 15. `015_allow_player_pc_renames.sql`
 16. `016_character_map_placements.sql`
 17. `017_atomic_drawing_erase.sql`
+18. `018_player_accents.sql`
+19. `019_token_opacity.sql`
+20. `020_admin_rpc_hardening.sql`
+
+Apply migration 020 before deploying a frontend build that includes it: the admin
+dashboard now performs every action through `app_admin_*` database functions, and
+direct writes to `global_assets` are no longer allowed with the anon key.
 
 Apply migrations 016 and 017 before releasing the session regression fixes. PC
 placements now persist per map, and removing a PC from a map preserves its character

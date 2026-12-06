@@ -27,6 +27,8 @@ import { useSharedMeasurements } from '../../hooks/useSharedMeasurements';
 import { useMeasurementSettingsStore } from '../../stores/measurementSettingsStore';
 import { MeasurementOverlay } from './MeasurementOverlay';
 import { usePlayerAccent } from '../../hooks/usePlayerAccents';
+import { useShallow } from 'zustand/react/shallow';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 
 const TOKEN_SIZE_ORDER: TokenSize[] = [
   'tiny',
@@ -44,11 +46,18 @@ interface PingMarkerProps {
 
 const PingMarker: React.FC<PingMarkerProps> = ({ ping, onComplete }) => {
   const accent = usePlayerAccent(ping.username);
+  const reducedMotion = useReducedMotion();
   const [frame, setFrame] = useState(0);
 
   useEffect(() => {
     const startTime = Date.now();
     const duration = 3500;
+
+    // Reduced motion: a still marker that simply stays for the same time.
+    if (reducedMotion) {
+      const timeout = setTimeout(() => onComplete(ping.id), duration);
+      return () => clearTimeout(timeout);
+    }
 
     const interval = setInterval(() => {
       const elapsed = Date.now() - startTime;
@@ -61,9 +70,9 @@ const PingMarker: React.FC<PingMarkerProps> = ({ ping, onComplete }) => {
     }, 30);
 
     return () => clearInterval(interval);
-  }, [ping.id, onComplete]);
+  }, [ping.id, onComplete, reducedMotion]);
 
-  const progress = Math.min(1, frame / 3500);
+  const progress = reducedMotion ? 0.3 : Math.min(1, frame / 3500);
 
   // Outer ripple 1
   const ripple1Radius = 10 + progress * 80;
@@ -75,7 +84,7 @@ const PingMarker: React.FC<PingMarkerProps> = ({ ping, onComplete }) => {
   const ripple2Opacity = progress > 0.15 ? Math.max(0, 1 - progress2) : 0;
 
   // Blinking inner red dot
-  const pulse = Math.abs(Math.sin(frame * 0.012));
+  const pulse = reducedMotion ? 0.5 : Math.abs(Math.sin(frame * 0.012));
   const dotRadius = 9 + pulse * 4;
   const dotOpacity = 0.85 + pulse * 0.15;
 
@@ -117,6 +126,9 @@ const PingMarker: React.FC<PingMarkerProps> = ({ ping, onComplete }) => {
     </Group>
   );
 };
+
+// Matches the smallest reach of the eraser's hit test.
+const ERASER_RING_RADIUS = 24;
 
 interface MapCanvasProps {
   isMeasureMode?: boolean;
@@ -164,12 +176,56 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     removePing,
     fitMapToView,
     zoomTo,
-  } = useMapStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      viewportScale: state.viewportScale,
+      viewportX: state.viewportX,
+      viewportY: state.viewportY,
+      stageWidth: state.stageWidth,
+      stageHeight: state.stageHeight,
+      selectedTokenId: state.selectedTokenId,
+      selectedTokenType: state.selectedTokenType,
+      fogToolMode: state.fogToolMode,
+      fogBrushSize: state.fogBrushSize,
+      fogToolShape: state.fogToolShape,
+      drawingData: state.drawingData,
+      drawingTool: state.drawingTool,
+      drawingColor: state.drawingColor,
+      drawingStrokeWidth: state.drawingStrokeWidth,
+      drawingEmoji: state.drawingEmoji,
+      drawingEmojiScale: state.drawingEmojiScale,
+      effectPaintMode: state.effectPaintMode,
+      effectType: state.effectType,
+      addDrawingRegion: state.addDrawingRegion,
+      removeDrawingRegion: state.removeDrawingRegion,
+      setEffectData: state.setEffectData,
+      setViewportScale: state.setViewportScale,
+      setViewportPosition: state.setViewportPosition,
+      setStageSize: state.setStageSize,
+      selectToken: state.selectToken,
+      clearSelection: state.clearSelection,
+      tokenLocks: state.tokenLocks,
+      setTokenLock: state.setTokenLock,
+      clearTokenLock: state.clearTokenLock,
+      pings: state.pings,
+      addPing: state.addPing,
+      removePing: state.removePing,
+      fitMapToView: state.fitMapToView,
+      zoomTo: state.zoomTo,
+    }))
+  );
 
   const session = useSessionStore((state) => state.session);
   const currentUser = useSessionStore((state) => state.currentUser);
   const isGM = useIsGM();
-  const { showOthers, privateMeasurement, setShowOthers, setPrivateMeasurement } = useMeasurementSettingsStore();
+  const { showOthers, privateMeasurement, setShowOthers, setPrivateMeasurement } = useMeasurementSettingsStore(
+    useShallow((state) => ({
+      showOthers: state.showOthers,
+      privateMeasurement: state.privateMeasurement,
+      setShowOthers: state.setShowOthers,
+      setPrivateMeasurement: state.setPrivateMeasurement,
+    }))
+  );
   const sharedMeasurements = useSharedMeasurements({ sessionId: session?.id, mapId: activeMap?.id,
     owner: currentUser?.username, privateMeasurement: isGM && privateMeasurement });
   const { begin: beginMeasurement, move: moveMeasurement, release: releaseMeasurement,
@@ -253,19 +309,33 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     };
   }, [syncStageSize]);
 
-  // Fit map to view when map changes or image loads
+  // Fit map to view once per map, when its image has loaded and the stage has
+  // a size. Later resizes (window, devtools, rotation) keep the user's zoom/pan.
+  const fittedMapIdRef = useRef<string | null>(null);
+  const activeMapId = activeMap?.id ?? null;
   useEffect(() => {
-    if (activeMap && stageWidth > 0 && stageHeight > 0 && mapImage) {
-      // Small delay to ensure stage size is properly set
-      const timer = setTimeout(() => fitMapToView(), 100);
-      return () => clearTimeout(timer);
-    }
-  }, [activeMap?.id, mapImage, stageWidth, stageHeight, fitMapToView]);
+    if (!activeMapId || !mapImage || stageWidth <= 0 || stageHeight <= 0) return;
+    if (fittedMapIdRef.current === activeMapId) return;
+
+    // Small delay to ensure stage size is properly set
+    const timer = setTimeout(() => {
+      fittedMapIdRef.current = activeMapId;
+      fitMapToView();
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [activeMapId, mapImage, stageWidth, stageHeight, fitMapToView]);
 
   useEffect(() => {
     setCurrentDrawing(null);
     setIsDrawing(false);
   }, [activeMap?.id]);
+
+  useEffect(() => {
+    setIsPainting(false);
+    setCurrentFogStroke([]);
+    setRectStart(null);
+    setRectEnd(null);
+  }, [activeMap?.id, fogToolMode, fogToolShape]);
 
   useEffect(() => {
     if (!drawingTool || !canDrawOnMap) {
@@ -290,10 +360,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [dismissMeasurement]);
 
+  // The pulse re-renders this whole component 25 times a second, so only run it
+  // while the active map actually has animated effect tiles on it.
+  const hasAnimatedEffects = Boolean(
+    activeMap?.effectsEnabled && activeMap.gridEnabled && activeMap.effectData.length > 0
+  );
+  const reducedMotion = useReducedMotion();
   useEffect(() => {
+    if (!hasAnimatedEffects || reducedMotion) return;
     const timer = window.setInterval(() => setEffectPulse((prev) => (prev + 1) % 100000), 40);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [hasAnimatedEffects, reducedMotion]);
 
   // Handle wheel zoom
   const handleWheel = useCallback(
@@ -305,12 +382,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
 
       const oldScale = viewportScale;
       const pointer = stage.getPointerPosition();
+      if (!pointer) return;
 
-      const scaleBy = 1.1;
-      const newScale =
-        e.evt.deltaY > 0
-          ? Math.max(0.1, oldScale / scaleBy)
-          : Math.min(5, oldScale * scaleBy);
+      // Scale by how far the wheel moved rather than a fixed step per event:
+      // trackpads fire dozens of small events a second, mice a few large ones.
+      // deltaMode 1 reports lines (Firefox); pinch gestures arrive with ctrlKey.
+      const rawDelta = e.evt.deltaMode === 1 ? e.evt.deltaY * 33 : e.evt.deltaY;
+      if (!rawDelta) return; // purely horizontal scroll
+      const delta = Math.max(-100, Math.min(100, rawDelta));
+      const sensitivity = e.evt.ctrlKey ? 0.01 : 0.001;
+      const newScale = Math.max(0.1, Math.min(5, oldScale * Math.exp(-delta * sensitivity)));
 
       // Calculate new position to zoom towards pointer
       const mousePointTo = {
@@ -356,10 +437,53 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   );
 
   useEffect(() => {
-    if (!selectedTokenId || !selectedTokenType) return;
+    if (!selectedTokenId || !selectedTokenType) {
+      // Selection cleared elsewhere (popover close, map change, token removed):
+      // drop the multi-select rings with it.
+      setSelectedTokenKeys((prev) => (prev.length ? [] : prev));
+      return;
+    }
     const key = buildTokenKey(selectedTokenType, selectedTokenId);
     setSelectedTokenKeys((prev) => (prev.includes(key) ? prev : [key]));
   }, [selectedTokenId, selectedTokenType, buildTokenKey]);
+
+  /**
+   * Apply a click to the selection. Returns false when a modifier-click removed
+   * the token from the selection, so callers do not treat it as "selected".
+   */
+  const applyTokenClick = useCallback(
+    (type: 'character' | 'npc', id: string, isAdditive: boolean): boolean => {
+      const tokenKey = buildTokenKey(type, id);
+
+      if (!isAdditive) {
+        setSelectedTokenKeys([tokenKey]);
+        selectToken(id, type);
+        return true;
+      }
+
+      if (!selectedTokenKeys.includes(tokenKey)) {
+        setSelectedTokenKeys([...selectedTokenKeys, tokenKey]);
+        selectToken(id, type);
+        return true;
+      }
+
+      // Modifier-click on a selected token removes it. If it was the primary
+      // token (the one the popover shows), hand that role to another one.
+      const remaining = selectedTokenKeys.filter((key) => key !== tokenKey);
+      setSelectedTokenKeys(remaining);
+      if (selectedTokenId === id && selectedTokenType === type) {
+        const nextKey = remaining[remaining.length - 1];
+        if (nextKey) {
+          const separator = nextKey.indexOf(':');
+          selectToken(nextKey.slice(separator + 1), nextKey.slice(0, separator) as 'character' | 'npc');
+        } else {
+          clearSelection();
+        }
+      }
+      return false;
+    },
+    [buildTokenKey, selectedTokenKeys, selectedTokenId, selectedTokenType, selectToken, clearSelection]
+  );
 
 
   const handleTokenDragStart = useCallback(
@@ -474,21 +598,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
       const npc = currentMapNPCs.find((entry) => entry.id === npcId);
       if (!npc) return;
 
-      const tokenKey = buildTokenKey('npc', npcId);
       const isAdditive = Boolean(event?.evt?.shiftKey || event?.evt?.ctrlKey || event?.evt?.metaKey);
-      if (isAdditive) {
-        setSelectedTokenKeys((prev) =>
-          prev.includes(tokenKey) ? prev.filter((key) => key !== tokenKey) : [...prev, tokenKey]
-        );
-      } else {
-        setSelectedTokenKeys([tokenKey]);
-      }
-
       const isAlreadySelected = selectedTokenId === npcId && selectedTokenType === 'npc';
-      selectToken(npcId, 'npc');
+      applyTokenClick('npc', npcId, isAdditive);
 
+      // A plain second click on the selected NPC offers a rename. Modifier
+      // clicks only edit the selection and must never open the prompt.
       const canRename = isGM || session?.allowPlayersRenameNpcs;
-      if (!isAlreadySelected || !canRename) return;
+      if (isAdditive || !isAlreadySelected || !canRename) return;
 
       const nextName = prompt('Rename NPC', npc.displayName || 'NPC');
       if (nextName === null) return;
@@ -499,10 +616,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     },
     [
       currentMapNPCs,
-      buildTokenKey,
+      applyTokenClick,
       selectedTokenId,
       selectedTokenType,
-      selectToken,
       isGM,
       session?.allowPlayersRenameNpcs,
       updateNPCInstanceDetails,
@@ -530,18 +646,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
 
   const handleCharacterSelect = useCallback(
     (characterId: string, event?: any) => {
-      const tokenKey = buildTokenKey('character', characterId);
       const isAdditive = Boolean(event?.evt?.shiftKey || event?.evt?.ctrlKey || event?.evt?.metaKey);
-      if (isAdditive) {
-        setSelectedTokenKeys((prev) =>
-          prev.includes(tokenKey) ? prev.filter((key) => key !== tokenKey) : [...prev, tokenKey]
-        );
-      } else {
-        setSelectedTokenKeys([tokenKey]);
-      }
-      selectToken(characterId, 'character');
+      applyTokenClick('character', characterId, isAdditive);
     },
-    [buildTokenKey, selectToken]
+    [applyTokenClick]
   );
 
   const handleNPCResize = useCallback(
@@ -575,6 +683,28 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     },
     [viewportX, viewportY, viewportScale]
   );
+
+  // A ring the size of the fog brush or eraser, so you can see what a stroke
+  // will touch before you make it. It is moved directly on the canvas node:
+  // tracking the pointer through React state would re-render the whole map.
+  const brushRingRef = useRef<any>(null);
+  const brushRingRadius =
+    fogToolMode && isGM && fogToolShape === 'brush'
+      ? getFogBrushPixelSize(fogBrushSize) / 2
+      : canDrawOnMap && drawingTool === 'eraser'
+      ? ERASER_RING_RADIUS
+      : null;
+  const moveBrushRing = useCallback(() => {
+    const ring = brushRingRef.current;
+    const pointer = stageRef.current?.getPointerPosition?.();
+    if (!ring || !pointer || typeof ring.position !== 'function') return;
+    ring.position(screenToMap(pointer.x, pointer.y));
+    ring.visible(true);
+  }, [screenToMap]);
+  const hideBrushRing = useCallback(() => {
+    const ring = brushRingRef.current;
+    if (ring && typeof ring.visible === 'function') ring.visible(false);
+  }, []);
 
   const clampToMapBounds = useCallback(
     (point: { x: number; y: number }) => {
@@ -645,7 +775,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
 
       const reversed = [...useMapStore.getState().drawingData].reverse();
       const erased = reversed.find((region) => {
-        const hitRadius = Math.max(24, (region.strokeWidth || 3) * 4);
+        const hitRadius = Math.max(ERASER_RING_RADIUS, (region.strokeWidth || 3) * 4);
         const { minX, maxX, minY, maxY } = getDrawingBounds(region);
 
         if (
@@ -886,56 +1016,64 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const handleFogMouseUp = useCallback(async (_e?: unknown) => {
     if (!fogToolMode || !isGM || !activeMap) return;
 
+    // Snapshot the gesture and reset tool state before the save round trip.
+    // Otherwise a plain click (one point) never cleared `isPainting`, so later
+    // hover movement kept painting and was committed when the cursor left the
+    // canvas; and movement during the await kept extending a finished stroke.
+    const stroke = isPainting ? currentFogStroke : [];
+    const rect = fogToolShape === 'rectangle' && rectStart && rectEnd ? { start: rectStart, end: rectEnd } : null;
+    setIsPainting(false);
+    setCurrentFogStroke([]);
+    setRectStart(null);
+    setRectEnd(null);
+
     const isWithinMap = (point: { x: number; y: number }) =>
       point.x >= 0 && point.y >= 0 && point.x <= activeMap.width && point.y <= activeMap.height;
 
-    if (fogToolShape === 'rectangle' && rectStart && rectEnd) {
+    let newRegion: FogRegion | null = null;
+
+    if (rect) {
       // Create rectangle fog region constrained to map bounds
-      const minX = Math.max(0, Math.min(rectStart.x, rectEnd.x));
-      const minY = Math.max(0, Math.min(rectStart.y, rectEnd.y));
-      const maxX = Math.min(activeMap.width, Math.max(rectStart.x, rectEnd.x));
-      const maxY = Math.min(activeMap.height, Math.max(rectStart.y, rectEnd.y));
+      const minX = Math.max(0, Math.min(rect.start.x, rect.end.x));
+      const minY = Math.max(0, Math.min(rect.start.y, rect.end.y));
+      const maxX = Math.min(activeMap.width, Math.max(rect.start.x, rect.end.x));
+      const maxY = Math.min(activeMap.height, Math.max(rect.start.y, rect.end.y));
 
       // Only create if rectangle has some size
       if (maxX - minX > 5 && maxY - minY > 5) {
-        // Convert rectangle to points (4 corners forming a closed path)
-        const points = [
-          { x: minX, y: minY },
-          { x: maxX, y: minY },
-          { x: maxX, y: maxY },
-          { x: minX, y: maxY },
-          { x: minX, y: minY },
-        ];
-
-        const newRegion: FogRegion = {
+        newRegion = {
           type: fogToolMode,
-          points,
+          // 4 corners forming a closed path
+          points: [
+            { x: minX, y: minY },
+            { x: maxX, y: minY },
+            { x: maxX, y: maxY },
+            { x: minX, y: maxY },
+            { x: minX, y: minY },
+          ],
           brushSize: Math.max(maxX - minX, maxY - minY),
         };
-
-        const newFogData = [...activeMap.fogData, newRegion];
-        await updateFogData(activeMap.id, newFogData);
       }
+    } else if (stroke.length > 0) {
+      const boundedStroke = stroke.filter(isWithinMap);
+      // A click without a drag is a single round dab of the brush.
+      const points = boundedStroke.length === 1 ? [boundedStroke[0], boundedStroke[0]] : boundedStroke;
 
-      setRectStart(null);
-      setRectEnd(null);
-    } else if (isPainting && currentFogStroke.length > 1) {
-      const boundedStroke = currentFogStroke.filter(isWithinMap);
-
-      if (boundedStroke.length > 1) {
-        const newRegion: FogRegion = {
+      if (points.length > 1) {
+        newRegion = {
           type: fogToolMode,
-          points: boundedStroke,
+          points,
           brushSize: getFogBrushPixelSize(fogBrushSize),
         };
-
-        const newFogData = [...activeMap.fogData, newRegion];
-        await updateFogData(activeMap.id, newFogData);
       }
-
-      setIsPainting(false);
-      setCurrentFogStroke([]);
     }
+
+    if (!newRegion) return;
+
+    // Append to the latest fog in the store, not the copy captured when this
+    // handler was created, so two quick strokes cannot overwrite each other.
+    const latestMap = useMapStore.getState().maps.find((map) => map.id === activeMap.id) ?? activeMap;
+    await updateFogData(activeMap.id, [...latestMap.fogData, newRegion]);
   }, [
     fogToolMode,
     fogToolShape,
@@ -1088,6 +1226,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
               else if (canDrawOnMap && drawingTool) handleDrawingMouseDown(e);
             }}
             onMouseMove={(e) => {
+              if (brushRingRadius !== null) moveBrushRing();
               if (isMeasureMode && isMeasuring) {
                 const stage = stageRef.current;
                 if (stage) {
@@ -1109,6 +1248,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
               else if (canDrawOnMap && drawingTool) handleDrawingMouseUp(e);
             }}
             onMouseLeave={(e) => {
+              hideBrushRing();
               if (fogToolMode) handleFogMouseUp(e);
               else if (canDrawOnMap && drawingTool) handleDrawingMouseUp(e);
             }}
@@ -1153,7 +1293,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
             )}
 
             <TokenLayer key={activeMap.id} tokens={tokenItems} nameOpacity={session?.tokenOpacity}
-              interactionEnabled={!isMeasureMode && !isPingMode} />
+              interactionEnabled={
+                !isMeasureMode && !isPingMode && !effectPaintMode && !fogToolMode && !(canDrawOnMap && drawingTool)
+              } />
 
             {/* Fog of war layer */}
             {activeMap.fogEnabled && (
@@ -1185,11 +1327,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
                 .map((ping) => (
                   <PingMarker key={ping.id} ping={ping} onComplete={removePing} />
                 ))}
+              {brushRingRadius !== null && (
+                <Circle
+                  ref={brushRingRef}
+                  visible={false}
+                  radius={brushRingRadius}
+                  stroke="#ffffff"
+                  strokeWidth={1.5 / viewportScale}
+                  dash={[6 / viewportScale, 4 / viewportScale]}
+                  shadowColor="#000000"
+                  shadowBlur={3}
+                  shadowOpacity={0.9}
+                  listening={false}
+                />
+              )}
             </Layer>
           </Stage>
         ) : (
           <div className="w-full h-full flex items-center justify-center">
             <div className="text-center">
+              <img src="/favicon.svg" alt="" className="mx-auto mb-4 h-14 w-14 opacity-60" />
               <p className="text-slate-400 text-lg mb-2">No map loaded</p>
               {isGM ? (
                 <p className="text-slate-500 text-sm">
@@ -1232,7 +1389,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
 
       {/* Map controls overlay - Bottom left */}
       {activeMap && (
-        <div className="absolute bottom-4 left-4 flex flex-col gap-2 z-30">
+        <div data-map-controls className="absolute bottom-4 left-4 flex flex-col gap-2 z-30">
           {/* Zoom controls */}
           <div className="bg-slate-950/50 backdrop-blur-2xl rounded-2xl border border-white/15 p-2.5 shadow-2xl">
             <div className="flex items-center gap-2 mb-2">

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useMapStore } from '../../stores/mapStore';
 import { useIsGM } from '../../stores/sessionStore';
+import { useChatStore } from '../../stores/chatStore';
 import { DRAWING_COLOR_OPTIONS } from '../../types';
 import { STAMP_EMOJIS } from '../../lib/mapDecor';
 
@@ -51,6 +52,8 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   onTogglePingMode,
 }) => {
   const isGM = useIsGM();
+  // The chat panel clears the count while it is open.
+  const unreadChat = useChatStore((state) => (activePanel === 'chat' ? 0 : state.unreadCount));
   const drawingTool = useMapStore((state) => state.drawingTool);
   const setDrawingTool = useMapStore((state) => state.setDrawingTool);
   const drawingColor = useMapStore((state) => state.drawingColor);
@@ -115,6 +118,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       setFogToolMode(null);
       setShowDrawMenu(false);
       setShowFogMenu(false);
+      setShowMeasureMenu(false);
     }
   };
 
@@ -127,6 +131,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       onTogglePingMode?.(false);
       setFogToolMode(null);
       setShowFogMenu(false);
+      setShowMeasureMenu(false);
       setDrawingTool('free');
       setShowDrawMenu(true);
     }
@@ -142,6 +147,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       onTogglePingMode?.(false);
       setDrawingTool(null);
       setShowDrawMenu(false);
+      setShowMeasureMenu(false);
       setFogToolMode('reveal');
       setShowFogMenu(true);
     }
@@ -162,7 +168,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
         <button
           onClick={handleSelectPointer}
           title="Select / Move Token"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
             isSelectActive
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
               : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -176,7 +182,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           <button
             onClick={handleToggleMeasure}
             title="Ruler / Distance Measure"
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
               isMeasureMode
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
                 : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -187,7 +193,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
           {/* Floating Measure Options Popover */}
           {showMeasureMenu && (
-            <div className="absolute left-14 top-0 z-50 w-64 rounded-3xl border border-white/15 bg-slate-950/60 p-4 shadow-2xl backdrop-blur-2xl text-slate-100 animate-in fade-in slide-in-from-left-2">
+            <div className="absolute left-14 top-0 z-50 w-64 rounded-3xl border border-white/15 bg-slate-950/60 p-4 shadow-2xl backdrop-blur-2xl text-slate-100 animate-pop-in">
               <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                 <span className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
                   Measuring Tool
@@ -252,7 +258,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           <button
             onClick={handleToggleDraw}
             title="Drawing Tools & Options"
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
               isDrawActive
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
                 : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -263,7 +269,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
           {/* Floating Drawing Options Popover */}
           {showDrawMenu && (
-            <div className="absolute left-14 top-0 z-50 w-72 rounded-3xl border border-white/15 bg-slate-950/60 p-4 shadow-2xl backdrop-blur-2xl text-slate-100 animate-in fade-in slide-in-from-left-2">
+            <div className="absolute left-14 top-0 z-50 w-72 rounded-3xl border border-white/15 bg-slate-950/60 p-4 shadow-2xl backdrop-blur-2xl text-slate-100 animate-pop-in">
               <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                 <span className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
                   Drawing Tool
@@ -433,7 +439,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
                   ? 'Fog of war is disabled in map settings'
                   : 'Fog of War Tools & Options'
               }
-              className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
                 isFogDisabledOnMap
                   ? 'opacity-40 cursor-not-allowed text-slate-600 bg-slate-900/40 border border-slate-800/40'
                   : isFogActive
@@ -446,7 +452,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
             {/* Floating Fog Options Popover */}
             {showFogMenu && !isFogDisabledOnMap && (
-              <div className="absolute left-14 top-0 z-50 w-72 rounded-3xl border border-white/15 bg-slate-950/60 p-4 shadow-2xl backdrop-blur-2xl text-slate-100 animate-in fade-in slide-in-from-left-2">
+              <div className="absolute left-14 top-0 z-50 w-72 rounded-3xl border border-white/15 bg-slate-950/60 p-4 shadow-2xl backdrop-blur-2xl text-slate-100 animate-pop-in">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <span className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
                     Fog of War Options
@@ -549,7 +555,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
         <button
           onClick={handleTogglePing}
           title="Ping Location"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
             isPingMode
               ? 'bg-rose-600 text-white shadow-lg shadow-rose-500/30'
               : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -564,7 +570,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
         <button
           onClick={() => togglePanel('initiative')}
           title="Combat & Initiative Tracker"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
             activePanel === 'initiative'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
               : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -576,7 +582,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
         <button
           onClick={() => togglePanel('tokens')}
           title="Players & Token Hub"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
             activePanel === 'tokens'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
               : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -589,7 +595,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           <button
             onClick={() => togglePanel('maps')}
             title="Maps & GM Asset Library"
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
               activePanel === 'maps'
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
                 : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -601,20 +607,30 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
         <button
           onClick={() => togglePanel('chat')}
-          title="Chat Log"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+          title={unreadChat > 0 ? `Chat Log (${unreadChat} unread)` : 'Chat Log'}
+          aria-label={unreadChat > 0 ? `Chat log, ${unreadChat} unread` : 'Chat log'}
+          className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
             activePanel === 'chat'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
               : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
           }`}
         >
           <MessageSquare className="h-4 w-4" />
+          {unreadChat > 0 && (
+            <span
+              key={unreadChat}
+              aria-hidden="true"
+              className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold leading-none text-white shadow-md shadow-rose-500/40 animate-badge-pop"
+            >
+              {unreadChat > 9 ? '9+' : unreadChat}
+            </span>
+          )}
         </button>
 
         <button
           onClick={() => togglePanel('dice')}
           title="Dice Roller"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
             activePanel === 'dice'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
               : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
@@ -627,7 +643,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           <button
             onClick={() => togglePanel('settings')}
             title="GM Tabletop Settings"
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-90 ${
               activePanel === 'settings'
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
                 : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'

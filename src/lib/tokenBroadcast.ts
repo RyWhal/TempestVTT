@@ -57,6 +57,8 @@ let tokenChannel: RealtimeChannel | null = null;
 let activeSessionId: string | null = null;
 let tokenChannelReady: Promise<void> | null = null;
 
+const CHANNEL_READY_TIMEOUT_MS = 3000;
+
 export const getTokenBroadcastChannel = (sessionId: string) => {
   if (!tokenChannel || activeSessionId !== sessionId) {
     if (tokenChannel) {
@@ -66,9 +68,14 @@ export const getTokenBroadcastChannel = (sessionId: string) => {
     tokenChannel = supabase.channel(`token-moves:${sessionId}`, {
       config: { broadcast: { self: false } },
     });
+    // Settle on any terminal status and on a timeout. Callers await this in
+    // save paths (token drops, map switches); if the websocket never joins they
+    // must still finish, release their token lock and report the saved result.
     tokenChannelReady = new Promise((resolve) => {
+      const timeout = setTimeout(resolve, CHANNEL_READY_TIMEOUT_MS);
       tokenChannel?.subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
+        if (status === 'SUBSCRIBED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          clearTimeout(timeout);
           resolve();
         }
       });

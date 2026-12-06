@@ -54,6 +54,26 @@
   .map-dice-total > strong { font-size: 38px; }
   .map-dice-values { font-size: 10px; }
 }
+/* Natural 20 / natural 1: only the result card reacts. The board never moves. */
+.map-dice-highlight-tag { margin-left: 10px; vertical-align: middle; font: 700 10px/1.4 system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.map-dice-roll[data-highlight="crit"] .map-dice-feedback { border-color: rgba(251, 191, 36, .75); box-shadow: 0 14px 48px #0005, 0 0 34px rgba(251, 191, 36, .28), inset 0 1px 0 #fff1; }
+.map-dice-roll[data-highlight="crit"] .map-dice-highlight-tag { background: rgba(251, 191, 36, .18); border-color: rgba(251, 191, 36, .6); color: #fde68a; }
+.map-dice-roll[data-highlight="crit"] .map-dice-total > strong { color: #fde047; text-shadow: 0 0 18px rgba(251, 191, 36, .55); animation: map-dice-total-pop 520ms cubic-bezier(.2, 1.4, .4, 1) 1; }
+.map-dice-roll[data-highlight="fumble"] .map-dice-feedback { border-color: rgba(244, 63, 94, .6); box-shadow: 0 14px 48px #0005, 0 0 28px rgba(244, 63, 94, .2), inset 0 1px 0 #fff1; }
+.map-dice-roll[data-highlight="fumble"] .map-dice-highlight-tag { background: rgba(244, 63, 94, .16); border-color: rgba(244, 63, 94, .55); color: #fecdd3; }
+.map-dice-roll[data-highlight="fumble"] .map-dice-total > strong { color: #fda4af; animation: map-dice-total-sag 620ms ease-out 1; }
+@keyframes map-dice-total-pop {
+  0% { transform: scale(.7); }
+  55% { transform: scale(1.22); }
+  100% { transform: scale(1); }
+}
+@keyframes map-dice-total-sag {
+  0% { transform: translateY(-6px) rotate(0deg); }
+  45% { transform: translateY(3px) rotate(-5deg); }
+  100% { transform: translateY(0) rotate(0deg); }
+}
+.map-dice-total > strong { display: inline-block; }
 @media (prefers-reduced-motion: reduce) {
   .map-dice-roll { transition: none; }
 }
+html[data-reduce-motion='true'] .map-dice-roll { transition: none; }

@@ -6,6 +6,8 @@ import { dbMapToMap, type DbMap, type Map, type FogRegion, type DrawingRegion, t
 import { nanoid } from 'nanoid';
 import { broadcastActiveMap } from '../lib/tokenBroadcast';
 import { enqueueWrite } from '../lib/writeQueue';
+import { useShallow } from 'zustand/react/shallow';
+import { getOwnedStoragePath } from '../lib/storagePaths';
 
 const getMapSettingsErrorMessage = (message: string, code?: string) => {
   if (
@@ -24,7 +26,16 @@ const getMapSettingsErrorMessage = (message: string, code?: string) => {
 
 export const useMap = () => {
   const session = useSessionStore((state) => state.session);
-  const { maps, activeMap, setActiveMap, addMap, updateMap, removeMap } = useMapStore();
+  const { maps, activeMap, setActiveMap, addMap, updateMap, removeMap } = useMapStore(
+    useShallow((state) => ({
+      maps: state.maps,
+      activeMap: state.activeMap,
+      setActiveMap: state.setActiveMap,
+      addMap: state.addMap,
+      updateMap: state.updateMap,
+      removeMap: state.removeMap,
+    }))
+  );
   const getMapById = useCallback(
     (mapId: string) => maps.find((map) => map.id === mapId) ?? null,
     [maps]
@@ -155,7 +166,9 @@ export const useMap = () => {
         return { success: false, error: 'Not in a session' };
       }
 
-      const map = maps.find((m) => m.id === mapId);
+      // Read the live store: a map added a moment ago (first upload, or the next
+      // map after a delete) is not in this render's `maps` closure yet.
+      const map = useMapStore.getState().maps.find((m) => m.id === mapId) ?? maps.find((m) => m.id === mapId);
       if (!map) {
         return { success: false, error: 'Map not found' };
       }
@@ -365,9 +378,12 @@ export const useMap = () => {
           return { success: false, error: error.message };
         }
 
-        // Delete storage file
-        const storagePath = map.imageUrl.split('/').slice(-2).join('/');
-        await deleteFile(STORAGE_BUCKETS.MAPS, storagePath);
+        // Delete the image only if this session uploaded it. Maps added from the
+        // global library share one file with the library and every other table.
+        const storagePath = getOwnedStoragePath(STORAGE_BUCKETS.MAPS, map.imageUrl, `${map.sessionId}/`);
+        if (storagePath) {
+          await deleteFile(STORAGE_BUCKETS.MAPS, storagePath);
+        }
 
         removeMap(mapId);
 

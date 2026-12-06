@@ -23,7 +23,16 @@ function seededRandom(seed: string) {
 }
 
 /** A numbered atlas is fixed per die type, shared by all copies in a batch. */
-function makeDieAsset(die: DisplayDie) {
+const DEFAULT_TRIM = '#f9e8c7';
+const NEUTRAL_ACCENT = '#cbd5e1';
+/** A player's accent colour, or null when they have none (or it is not a plain hex colour). */
+function trimColour(accent: string | undefined): string | null {
+  if (!accent || !/^#[0-9a-f]{6}$/i.test(accent)) return null;
+  return accent.toLowerCase() === NEUTRAL_ACCENT ? null : accent;
+}
+
+function makeDieAsset(die: DisplayDie, accent?: string) {
+  const trim = trimColour(accent);
   const shape = createDieShape(die.sides);
   const columns = Math.ceil(Math.sqrt(shape.faces.length)), rows = Math.ceil(shape.faces.length / columns);
   const canvas = document.createElement('canvas');
@@ -55,9 +64,12 @@ function makeDieAsset(die: DisplayDie) {
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.closePath();
-    ctx.strokeStyle = 'rgba(244,225,190,0.32)';
-    ctx.lineWidth = 1.5;
+    // The roller's colour trims each facet; the body keeps its per-die colour.
+    ctx.strokeStyle = trim ? new Color(trim).getStyle() : 'rgba(244,225,190,0.32)';
+    ctx.globalAlpha = trim ? 0.7 : 1;
+    ctx.lineWidth = trim ? 2.5 : 1.5;
     ctx.stroke();
+    ctx.globalAlpha = 1;
     ctx.fillStyle = '#fff4db';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -101,7 +113,7 @@ function makeDieAsset(die: DisplayDie) {
   geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
   const material = new MeshPhysicalMaterial({ map: texture, roughness: 0.34, metalness: 0.16, clearcoat: 0.55, clearcoatRoughness: 0.25 });
   const edges = new EdgesGeometry(geometry, 12);
-  const edgeMaterial = new LineBasicMaterial({ color: '#f9e8c7', transparent: true, opacity: 0.24 });
+  const edgeMaterial = new LineBasicMaterial({ color: trim ?? DEFAULT_TRIM, transparent: true, opacity: trim ? 0.8 : 0.24 });
   return { shape, geometry, material, texture, edges, edgeMaterial };
 }
 
@@ -123,6 +135,7 @@ export function createDiceRenderer(
   host: HTMLElement,
   dice: DisplayDie[],
   callbacks: { onSettled: () => void; onError: () => void },
+  options: { accent?: string } = {},
 ): DiceRenderer {
   const renderer = new WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -230,7 +243,7 @@ export function createDiceRenderer(
     dice.forEach((die, index) => {
       const key = `${die.sides}-${die.kind}`;
       let asset = assets.get(key);
-      if (!asset) { asset = makeDieAsset(die); assets.set(key, asset); }
+      if (!asset) { asset = makeDieAsset(die, options.accent); assets.set(key, asset); }
       const group = new Group();
       const mesh = new Mesh(asset.geometry, asset.material);
       mesh.castShadow = true;

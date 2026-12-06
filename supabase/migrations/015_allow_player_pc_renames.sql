@@ -7,6 +7,9 @@ UPDATE sessions
 SET allow_players_rename_pcs = COALESCE(allow_players_rename_pcs, TRUE)
 WHERE allow_players_rename_pcs IS NULL;
 
+-- The result type gains a column, which CREATE OR REPLACE cannot change.
+DROP FUNCTION IF EXISTS app_admin_get_sessions_with_counts(TEXT);
+
 CREATE OR REPLACE FUNCTION app_admin_get_sessions_with_counts(p_token TEXT)
 RETURNS TABLE (
   id UUID,

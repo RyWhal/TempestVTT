@@ -10,11 +10,16 @@ import {
   X,
   Volume2,
   VolumeX,
+  Sparkles,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { MapCanvas } from '../map/MapCanvas';
+import { PingEdgeArrows } from '../map/PingEdgeArrows';
 import { ChatPanel } from '../chat/ChatPanel';
 import { DicePanel } from '../dice/DicePanel';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
+import { RemoteRollPopups } from '../dice/RemoteRollPopups';
 import { MapManager } from '../gm/MapManager';
 import { GMSettings } from '../gm/GMSettings';
 import { InitiativePanel } from '../initiative/InitiativePanel';
@@ -26,6 +31,7 @@ import { useSessionStore, useIsGM } from '../../stores/sessionStore';
 import { useAudioStore } from '../../stores/audioStore';
 import { useSession } from '../../hooks/useSession';
 import { useToast } from '../shared/Toast';
+import { useMotionStore } from '../../stores/motionStore';
 
 const DRAWER_WIDTH_CLASS = 'w-80 2xl:w-96';
 
@@ -67,8 +73,48 @@ export const PlaySession: React.FC = () => {
 
   const isMuted = useAudioStore((state) => state.isMuted);
   const toggleMute = useAudioStore((state) => state.toggleMute);
+  const reduceMotion = useMotionStore((state) => state.reduceMotion);
+  const toggleReduceMotion = useMotionStore((state) => state.toggleReduceMotion);
+  const [codeCopied, setCodeCopied] = useState(false);
+
+  useEffect(() => {
+    if (!codeCopied) return;
+    const timer = setTimeout(() => setCodeCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [codeCopied]);
 
   if (!session || !currentUser) return null;
+
+  const handleReleaseGM = async () => {
+    const confirmed = confirm('Release the GM role? Any player can then claim it.');
+    if (!confirmed) return;
+
+    const result = await releaseGM();
+    if (!result.success) {
+      showToast(result.error || 'Failed to release GM', 'error');
+    }
+  };
+
+  // Maps and GM Settings only render for the GM. If the role is released (or
+  // taken) while one is open, show the token hub rather than an empty drawer.
+  const visiblePanel: ActivePanelTab =
+    !isGM && (activePanel === 'maps' || activePanel === 'settings') ? 'tokens' : activePanel;
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(session.code);
+      setCodeCopied(true);
+    } catch {
+      showToast(`Table code: ${session.code}`, 'info');
+    }
+  };
+
+  const connectionLabel =
+    connectionStatus === 'connected'
+      ? 'Connected'
+      : connectionStatus === 'reconnecting'
+      ? 'Reconnecting…'
+      : 'Disconnected';
 
   const handleClaimGM = async () => {
     const confirmed = confirm('Assume GM permissions for this table?');
@@ -88,12 +134,31 @@ export const PlaySession: React.FC = () => {
         {/* Right Status Controls */}
         <div className="flex items-center gap-2 pointer-events-auto">
           <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-slate-950/50 px-3.5 py-1.5 backdrop-blur-2xl shadow-2xl">
+            {session.code && (
+              <button
+                onClick={() => void handleCopyCode()}
+                title="Copy table code to share with players"
+                aria-label={`Table code ${session.code}. Click to copy.`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[11px] tracking-wider text-slate-200 transition-all hover:bg-slate-700 active:scale-95"
+              >
+                {codeCopied ? 'Copied' : session.code}
+                {codeCopied ? (
+                  <Check className="h-3 w-3 text-emerald-400 animate-badge-pop" />
+                ) : (
+                  <Copy className="h-3 w-3 text-slate-400" />
+                )}
+              </button>
+            )}
+
             <span
+              role="status"
+              title={connectionLabel}
+              aria-label={connectionLabel}
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
                 connectionStatus === 'connected'
                   ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
                   : connectionStatus === 'reconnecting'
-                  ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+                  ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20 animate-soft-pulse'
                   : 'bg-red-500/10 text-red-300 border border-red-500/20'
               }`}
             >
@@ -109,7 +174,7 @@ export const PlaySession: React.FC = () => {
 
             {isGM ? (
               <button
-                onClick={() => void releaseGM()}
+                onClick={() => void handleReleaseGM()}
                 className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-300 hover:bg-amber-500/20"
                 title="Release GM role"
               >
@@ -137,6 +202,25 @@ export const PlaySession: React.FC = () => {
             </button>
 
             <button
+              onClick={toggleReduceMotion}
+              aria-pressed={reduceMotion}
+              aria-label="Reduce motion"
+              title={reduceMotion ? 'Reduce motion is on: animations are off' : 'Reduce motion: turn animations off'}
+              className={`rounded-lg p-1 transition-colors ${
+                reduceMotion
+                  ? 'bg-slate-800 text-slate-500'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <span className="relative block h-3.5 w-3.5">
+                <Sparkles className="h-3.5 w-3.5" />
+                {reduceMotion && (
+                  <span className="absolute left-1/2 top-1/2 h-[1.5px] w-[130%] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded bg-rose-400" />
+                )}
+              </span>
+            </button>
+
+            <button
               onClick={async () => {
                 await leaveSession();
                 navigate('/');
@@ -157,7 +241,9 @@ export const PlaySession: React.FC = () => {
           <MapCanvas isMeasureMode={isMeasureMode} isPingMode={isPingMode} />
         </div>
 
+        <PingEdgeArrows drawerOpen={visiblePanel !== null} />
         <DiceRollOverlay drawerOpen={activePanel !== null} />
+        <RemoteRollPopups suppressed={visiblePanel === 'dice'} onOpenDice={() => setActivePanel('dice')} />
 
         {/* Floating Left Toolbar */}
         <LeftToolbar
@@ -170,18 +256,18 @@ export const PlaySession: React.FC = () => {
         />
 
         {/* Collapsible Floating Right Liquid Glass Drawer */}
-        {activePanel !== null && (
-          <aside className={`absolute right-3 top-14 bottom-3 z-20 ${DRAWER_WIDTH_CLASS} flex flex-col rounded-3xl border border-white/15 bg-slate-950/50 backdrop-blur-2xl shadow-2xl overflow-hidden text-slate-100`}>
-            <div className="flex-1 overflow-hidden">
-              {activePanel === 'tokens' && (
+        {visiblePanel !== null && (
+          <aside className={`absolute right-3 top-14 bottom-3 z-20 ${DRAWER_WIDTH_CLASS} animate-drawer-in flex flex-col rounded-3xl border border-white/15 bg-slate-950/50 backdrop-blur-2xl shadow-2xl overflow-hidden text-slate-100`}>
+            <div key={visiblePanel} className="flex-1 overflow-hidden animate-fade-in">
+              {visiblePanel === 'tokens' && (
                 <TokenHubPanel onClose={() => setActivePanel(null)} />
               )}
-              {activePanel === 'initiative' && (
+              {visiblePanel === 'initiative' && (
                 <div className="h-full p-2">
                   <InitiativePanel />
                 </div>
               )}
-              {activePanel === 'maps' && isGM && (
+              {visiblePanel === 'maps' && isGM && (
                 <div className="flex h-full flex-col">
                   <div className="flex items-center justify-between border-b border-slate-800/80 p-3">
                     <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
@@ -199,17 +285,17 @@ export const PlaySession: React.FC = () => {
                   </div>
                 </div>
               )}
-              {activePanel === 'chat' && (
+              {visiblePanel === 'chat' && (
                 <div className="h-full overflow-hidden">
                   <ChatPanel />
                 </div>
               )}
-              {activePanel === 'dice' && (
+              {visiblePanel === 'dice' && (
                 <div className="h-full overflow-hidden p-2">
                   <DicePanel />
                 </div>
               )}
-              {activePanel === 'settings' && isGM && (
+              {visiblePanel === 'settings' && isGM && (
                 <div className="flex h-full flex-col">
                   <div className="flex items-center justify-between border-b border-slate-800/80 p-3">
                     <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">

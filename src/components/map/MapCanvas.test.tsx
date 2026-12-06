@@ -10,6 +10,7 @@ import type { TokenProps } from './Token';
 
 const mocks = vi.hoisted(() => ({
   erase: vi.fn().mockResolvedValue({ success: true }), update: vi.fn(), toast: vi.fn(),
+  fog: vi.fn().mockResolvedValue({ success: true }), interaction: undefined as boolean | undefined,
   pointer: { x: 20, y: 20 },
   stageProps: {} as Record<string, (event: unknown) => void>,
   characters: [] as Character[], npcs: [] as NPCInstance[],
@@ -23,24 +24,24 @@ vi.mock('react-konva', () => ({
   }),
   Layer: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Group: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Image: () => null, Rect: () => null, Line: () => null, Circle: () => null, Text: () => null, Wedge: () => null,
+  Image: () => null, Rect: () => null, Line: () => null, Circle: React.forwardRef(() => null), Text: () => null, Wedge: () => null,
 }));
 vi.mock('use-image', () => ({ default: () => [null] }));
 vi.mock('./TokenPopover', () => ({ TokenPopover: () => null }));
 vi.mock('./DrawingLayer', () => ({ DrawingLayer: () => null }));
 vi.mock('../../hooks/useCharacters', () => ({ useCharacters: () => ({ characters: mocks.characters, moveCharacterPosition: vi.fn() }) }));
 vi.mock('../../hooks/useNPCs', () => ({ useNPCs: () => ({ currentMapNPCs: mocks.npcs }) }));
-vi.mock('./TokenLayer', () => ({ TokenLayer: ({ tokens, nameOpacity }: { tokens: TokenProps[]; nameOpacity?: number }) => {
-  mocks.tokens = tokens; mocks.opacity = nameOpacity; return null;
+vi.mock('./TokenLayer', () => ({ TokenLayer: ({ tokens, nameOpacity, interactionEnabled }: { tokens: TokenProps[]; nameOpacity?: number; interactionEnabled?: boolean }) => {
+  mocks.tokens = tokens; mocks.opacity = nameOpacity; mocks.interaction = interactionEnabled; return null;
 } }));
-vi.mock('../../hooks/useMap', () => ({ useMap: () => ({ eraseDrawingRegions: mocks.erase, updateDrawingData: mocks.update }) }));
+vi.mock('../../hooks/useMap', () => ({ useMap: () => ({ eraseDrawingRegions: mocks.erase, updateDrawingData: mocks.update, updateFogData: mocks.fog }) }));
 vi.mock('../shared/Toast', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 
 const drawing = (id: string, x: number): DrawingRegion => ({ id, shape: 'free', type: 'draw', color: '#000000', strokeWidth: 2, points: [{ x, y: 20 }, { x: x + 10, y: 20 }], visibility: 'public', createdBy: 'GM' } as unknown as DrawingRegion);
 
 describe('map eraser persistence', () => {
   beforeEach(() => {
-    mocks.erase.mockClear(); mocks.update.mockClear(); mocks.toast.mockClear();
+    mocks.erase.mockClear(); mocks.update.mockClear(); mocks.toast.mockClear(); mocks.fog.mockClear();
     mocks.pointer = { x: 20, y: 20 };
     mocks.characters = []; mocks.npcs = []; mocks.tokens = [];
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -92,5 +93,36 @@ describe('map eraser persistence', () => {
     expect(mocks.opacity).toBe(0);
     act(() => useSessionStore.setState({ currentUser: { username: 'GM', isGm: true, characterId: null } }));
     expect(mocks.tokens.map(token => token.id)).toEqual(['public', 'secret', 'pc']);
+  });
+
+  it('treats a fog click as one dab and stops painting when the button is released', async () => {
+    const fogMap = { ...useMapStore.getState().activeMap!, fogData: [] };
+    useMapStore.setState({ maps: [fogMap], activeMap: fogMap, drawingTool: null, fogToolMode: 'reveal', fogToolShape: 'brush' });
+    render(<MapCanvas />);
+    act(() => mocks.stageProps.onMouseDown({}));
+    await act(async () => mocks.stageProps.onMouseUp({}));
+    expect(mocks.fog).toHaveBeenCalledTimes(1);
+    const [mapId, fogData] = mocks.fog.mock.calls[0];
+    expect(mapId).toBe('a');
+    expect(fogData).toHaveLength(1);
+    expect(fogData[0]).toMatchObject({ type: 'reveal', points: [{ x: 20, y: 20 }, { x: 20, y: 20 }] });
+
+    // Hovering with no button held must not extend or commit another region.
+    mocks.pointer = { x: 300, y: 300 };
+    act(() => mocks.stageProps.onMouseMove({}));
+    mocks.pointer = { x: 400, y: 100 };
+    act(() => mocks.stageProps.onMouseMove({}));
+    await act(async () => mocks.stageProps.onMouseLeave({}));
+    expect(mocks.fog).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables token interaction while a fog or drawing tool owns the pointer', () => {
+    useMapStore.setState({ drawingTool: null });
+    render(<MapCanvas />);
+    expect(mocks.interaction).toBe(true);
+    act(() => useMapStore.setState({ fogToolMode: 'hide' }));
+    expect(mocks.interaction).toBe(false);
+    act(() => useMapStore.setState({ fogToolMode: null, drawingTool: 'free' }));
+    expect(mocks.interaction).toBe(false);
   });
 });

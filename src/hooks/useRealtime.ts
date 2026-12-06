@@ -6,7 +6,8 @@ import { useMapStore } from '../stores/mapStore';
 import { useChatStore } from '../stores/chatStore';
 import { useInitiativeStore } from '../stores/initiativeStore';
 import { useSession } from './useSession';
-import { playDiceRollSound } from '../lib/audio';
+import { playDiceRollSound, playRollHighlightSound } from '../lib/audio';
+import { getRollHighlight } from '../components/dice/dicePresentation';
 import { applyCharacterPlacement, type CharacterPlacement } from '../lib/characterPlacement';
 import {
   dbSessionToSession,
@@ -34,6 +35,7 @@ import {
   type Map,
 } from '../types';
 import { clearTokenBroadcastChannel, getTokenBroadcastChannel } from '../lib/tokenBroadcast';
+import { useShallow } from 'zustand/react/shallow';
 
 const isMissingRelationError = (error: { code?: string; message?: string } | null) =>
   error?.code === '42P01' || error?.message?.toLowerCase().includes('does not exist');
@@ -100,9 +102,42 @@ export const useRealtime = () => {
     moveNPCInstance,
     setTokenLock,
     clearTokenLock,
-  } = useMapStore();
-  const { addMessage, addDiceRoll, clearDiceRolls } = useChatStore();
-  const { upsertEntry, removeEntry, addRollLog } = useInitiativeStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      maps: state.maps,
+      setCharacters: state.setCharacters,
+      setNPCInstances: state.setNPCInstances,
+      updateMap: state.updateMap,
+      addMap: state.addMap,
+      removeMap: state.removeMap,
+      setActiveMap: state.setActiveMap,
+      updateCharacter: state.updateCharacter,
+      addCharacter: state.addCharacter,
+      removeCharacter: state.removeCharacter,
+      moveCharacter: state.moveCharacter,
+      updateNPCInstance: state.updateNPCInstance,
+      addNPCInstance: state.addNPCInstance,
+      removeNPCInstance: state.removeNPCInstance,
+      moveNPCInstance: state.moveNPCInstance,
+      setTokenLock: state.setTokenLock,
+      clearTokenLock: state.clearTokenLock,
+    }))
+  );
+  const { addMessage, addDiceRoll, clearDiceRolls, announceRemoteRoll } = useChatStore(
+    useShallow((state) => ({
+      addMessage: state.addMessage,
+      addDiceRoll: state.addDiceRoll,
+      clearDiceRolls: state.clearDiceRolls,
+      announceRemoteRoll: state.announceRemoteRoll,
+    }))
+  );
+  const { upsertEntry, removeEntry, addRollLog } = useInitiativeStore(
+    useShallow((state) => ({
+      upsertEntry: state.upsertEntry,
+      removeEntry: state.removeEntry,
+      addRollLog: state.addRollLog,
+    }))
+  );
 
   useEffect(() => {
     if (!session?.id || !currentUser?.isGm) {
@@ -140,6 +175,22 @@ export const useRealtime = () => {
     const sessionId = session.id;
     shouldResyncRef.current = false;
     let cancelled = false;
+
+    // Someone else's roll: queue the small map popup and, for a natural 20 or
+    // natural 1, play the sting just after their dice clatter. The same roll
+    // arrives twice (broadcast, then the database echo); only the first counts.
+    const highlightTimers = new Set<ReturnType<typeof setTimeout>>();
+    const announceOtherPlayersRoll = (roll: DiceRoll) => {
+      if (roll.username === currentUserRef.current?.username) return;
+      if (!announceRemoteRoll(roll)) return;
+      const highlight = getRollHighlight(roll);
+      if (!highlight) return;
+      const timer = setTimeout(() => {
+        highlightTimers.delete(timer);
+        playRollHighlightSound(highlight);
+      }, 450);
+      highlightTimers.add(timer);
+    };
 
     const channel = supabase.channel(`session:${sessionId}`, {
       config: {
@@ -368,8 +419,10 @@ export const useRealtime = () => {
         const activeUser = currentUserRef.current;
         if (roll.visibility === 'public') {
           addDiceRoll(roll, false);
+          announceOtherPlayersRoll(roll);
         } else if (roll.visibility === 'gm_only' && activeUser?.isGm) {
           addDiceRoll(roll, false);
+          announceOtherPlayersRoll(roll);
         } else if (roll.visibility === 'self' && roll.username === activeUser?.username) {
           addDiceRoll(roll, false);
         }
@@ -479,9 +532,11 @@ export const useRealtime = () => {
       if (roll.visibility === 'public') {
         addDiceRoll(roll, false);
         playDiceRollSound();
+        announceOtherPlayersRoll(roll);
       } else if (roll.visibility === 'gm_only' && activeUser?.isGm) {
         addDiceRoll(roll, false);
         playDiceRollSound();
+        announceOtherPlayersRoll(roll);
       } else if (roll.visibility === 'self' && roll.username === activeUser?.username) {
         addDiceRoll(roll, false);
         playDiceRollSound();
@@ -602,6 +657,8 @@ export const useRealtime = () => {
 
     return () => {
       cancelled = true;
+      highlightTimers.forEach((timer) => clearTimeout(timer));
+      highlightTimers.clear();
       if (channelRef.current) {
         supabase.removeChannel(channelRef.current);
         channelRef.current = null;
@@ -638,6 +695,7 @@ export const useRealtime = () => {
     addMessage,
     addDiceRoll,
     clearDiceRolls,
+    announceRemoteRoll,
     upsertEntry,
     removeEntry,
     addRollLog,

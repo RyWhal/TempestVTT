@@ -7,12 +7,21 @@ import { dbCharacterToCharacter, type DbCharacter, type Character, type Inventor
 import { nanoid } from 'nanoid';
 import { applyCharacterPlacement } from '../lib/characterPlacement';
 import { enqueueWrite } from '../lib/writeQueue';
+import { useShallow } from 'zustand/react/shallow';
+import { getOwnedStoragePath } from '../lib/storagePaths';
 
 export const useCharacters = () => {
   const session = useSessionStore((state) => state.session);
   const currentUser = useSessionStore((state) => state.currentUser);
   const activeMap = useMapStore((state) => state.activeMap);
-  const { characters, addCharacter, updateCharacter, removeCharacter } = useMapStore();
+  const { characters, addCharacter, updateCharacter, removeCharacter } = useMapStore(
+    useShallow((state) => ({
+      characters: state.characters,
+      addCharacter: state.addCharacter,
+      updateCharacter: state.updateCharacter,
+      removeCharacter: state.removeCharacter,
+    }))
+  );
   const renameInitiativeSource = useInitiativeStore((state) => state.renameSource);
 
   /**
@@ -354,9 +363,13 @@ export const useCharacters = () => {
           return { success: false, error: error.message };
         }
 
-        // Delete token if exists
-        if (character.tokenUrl) {
-          const storagePath = character.tokenUrl.split('/').slice(-3).join('/');
+        // Delete the token image only if this session uploaded it for a character.
+        const storagePath = getOwnedStoragePath(
+          STORAGE_BUCKETS.TOKENS,
+          character.tokenUrl,
+          `characters/${character.sessionId}/`
+        );
+        if (storagePath) {
           await deleteFile(STORAGE_BUCKETS.TOKENS, storagePath);
         }
 

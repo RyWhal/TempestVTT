@@ -77,6 +77,7 @@ export const PlayAutoJoinGate: React.FC = () => {
     <main className="tempest-shell flex items-center justify-center px-4 py-10">
       <div className="w-full max-w-lg">
         <Card className="p-8 text-center">
+          {!error && <img src="/favicon.svg" alt="" className="mx-auto mb-4 h-12 w-12 animate-soft-pulse" />}
           <p className="text-xs uppercase tracking-[0.2em] text-tempest-300">Tempest Table</p>
           <h1 className="mt-3 text-3xl font-semibold tempest-heading">Opening live table</h1>
           <p className="mt-4 text-sm text-slate-400">

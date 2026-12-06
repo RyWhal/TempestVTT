@@ -12,7 +12,7 @@ vi.mock('react-konva', () => ({
     <div data-testid={name} data-opacity={opacity} data-listening={String(listening)}>{children}</div>,
   Group: React.forwardRef<HTMLDivElement, { children: React.ReactNode; name?: string; opacity?: number }>(({ children, name, opacity = 1 }, ref) =>
     <div ref={ref} data-token={name} data-opacity={opacity}>{children}</div>),
-  Text: ({ text, name, opacity = 1 }: { text: string; name?: string; opacity?: number }) => <span data-label={name} data-opacity={opacity}>{text}</span>,
+  Text: React.forwardRef<HTMLSpanElement, { text: string; name?: string; opacity?: number }>(({ text, name, opacity = 1 }, ref) => <span ref={ref} data-label={name} data-opacity={opacity}>{text}</span>),
   Circle: () => null, Ring: () => null, Image: () => null,
 }));
 afterEach(cleanup);

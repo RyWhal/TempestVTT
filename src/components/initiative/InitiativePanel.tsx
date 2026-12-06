@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Trash2, Zap, Clock, Eye, EyeOff, Plus } from 'lucide-react';
+import { Trash2, Zap, Clock, Eye, EyeOff, Plus, Swords } from 'lucide-react';
+import { EmptyState } from '../shared/EmptyState';
 import { useInitiative } from '../../hooks/useInitiative';
 import { useCharacters } from '../../hooks/useCharacters';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -45,6 +46,12 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
   const participantName = myCharacter?.name || currentUser?.username || 'Player';
   const isMyEntry = (entry: InitiativeEntry) => entry.sourceType === 'player' &&
     (myCharacter ? entry.sourceId === myCharacter.id : entry.sourceId === null && entry.sourceName === currentUser?.username);
+  // Mirrors the permission check in useInitiative.updateEntry.
+  const canTogglePhase = (entry: InitiativeEntry) =>
+    isGM ||
+    (entry.sourceType === 'player' &&
+      (Boolean(myCharacter && entry.sourceId === myCharacter.id) ||
+        entry.sourceName === currentUser?.username));
   const auditView = isGM ? (
     <section className="rounded-xl border border-slate-700 p-3 space-y-2">
       <h3 className="text-sm font-semibold">Initiative Roll Audit</h3>
@@ -262,6 +269,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             badgeColor="bg-amber-500/10 border-amber-500/30 text-amber-300"
             entries={groupedEntries.fastPcs}
             isGM={isGM}
+            canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
             onDelete={deleteEntry}
@@ -275,6 +283,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             badgeColor="bg-rose-500/10 border-rose-500/30 text-rose-300"
             entries={groupedEntries.fastNpcs}
             isGM={isGM}
+            canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
             onDelete={deleteEntry}
@@ -288,6 +297,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             badgeColor="bg-blue-500/10 border-blue-500/30 text-blue-300"
             entries={groupedEntries.slowPcs}
             isGM={isGM}
+            canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
             onDelete={deleteEntry}
@@ -301,6 +311,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             badgeColor="bg-purple-500/10 border-purple-500/30 text-purple-300"
             entries={groupedEntries.slowNpcs}
             isGM={isGM}
+            canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
             onDelete={deleteEntry}
@@ -354,7 +365,12 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
           Initiative List
         </h3>
         {entries.length === 0 ? (
-          <p className="text-xs text-slate-500 py-2">No initiative entries yet.</p>
+          <EmptyState
+            icon={<Swords className="h-5 w-5" />}
+            title="No one has rolled initiative"
+            hint="Add combatants above when the swords come out."
+            className="py-3"
+          />
         ) : (
           <div className="space-y-1.5">
             {[...entries].sort((a, b) => (b.total ?? 0) - (a.total ?? 0)).map((entry) => (
@@ -399,6 +415,7 @@ interface PhaseSectionProps {
   badgeColor: string;
   entries: InitiativeEntry[];
   isGM: boolean;
+  canTogglePhase: (entry: InitiativeEntry) => boolean;
   onTogglePhase: (entry: InitiativeEntry) => void;
   onToggleVisibility: (entry: InitiativeEntry) => void;
   onDelete: (id: string) => void;
@@ -411,6 +428,7 @@ const PhaseSection: React.FC<PhaseSectionProps> = ({
   badgeColor,
   entries,
   isGM,
+  canTogglePhase,
   onTogglePhase,
   onToggleVisibility,
   onDelete,
@@ -440,21 +458,27 @@ const PhaseSection: React.FC<PhaseSectionProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-semibold text-slate-200 truncate">{entry.sourceName}</span>
                 {entry.visibility === 'gm_only' && (
-                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
                     GM Only
                   </span>
                 )}
               </div>
 
               <div className="flex items-center gap-1.5">
-                {/* Fast / Slow phase switch button */}
-                <button
-                  onClick={() => onTogglePhase(entry)}
-                  className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white"
-                  title="Switch Fast/Slow phase"
-                >
-                  {entry.phase.toUpperCase()}
-                </button>
+                {/* Fast / Slow phase switch: GM, or the player who owns the entry */}
+                {canTogglePhase(entry) ? (
+                  <button
+                    onClick={() => onTogglePhase(entry)}
+                    className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white"
+                    title="Switch Fast/Slow phase"
+                  >
+                    {entry.phase.toUpperCase()}
+                  </button>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-slate-800 text-slate-500">
+                    {entry.phase.toUpperCase()}
+                  </span>
+                )}
 
                 {/* GM Visibility toggle button */}
                 {isGM && (

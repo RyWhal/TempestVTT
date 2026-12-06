@@ -29,6 +29,7 @@ import {
   type DbInitiativeRollLog,
   type Session,
 } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 const inFlightSessionLoads = new Map<string, Promise<void>>();
 const pendingSessionReloads = new Set<string>();
@@ -85,7 +86,17 @@ export const useSession = () => {
     setCurrentUser,
     setPlayers,
     clearSession,
-  } = useSessionStore();
+  } = useSessionStore(
+    useShallow((state) => ({
+      session: state.session,
+      currentUser: state.currentUser,
+      setSession: state.setSession,
+      updateSession: state.updateSession,
+      setCurrentUser: state.setCurrentUser,
+      setPlayers: state.setPlayers,
+      clearSession: state.clearSession,
+    }))
+  );
 
   const {
     setMaps,
@@ -94,10 +105,31 @@ export const useSession = () => {
     setNPCTemplates,
     setNPCInstances,
     clearMapState,
-  } = useMapStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      setMaps: state.setMaps,
+      setActiveMap: state.setActiveMap,
+      setCharacters: state.setCharacters,
+      setNPCTemplates: state.setNPCTemplates,
+      setNPCInstances: state.setNPCInstances,
+      clearMapState: state.clearMapState,
+    }))
+  );
 
-  const { setMessages, setDiceRolls, clearChatState } = useChatStore();
-  const { setEntries, setRollLogs, clearInitiativeState } = useInitiativeStore();
+  const { setMessages, setDiceRolls, clearChatState } = useChatStore(
+    useShallow((state) => ({
+      setMessages: state.setMessages,
+      setDiceRolls: state.setDiceRolls,
+      clearChatState: state.clearChatState,
+    }))
+  );
+  const { setEntries, setRollLogs, clearInitiativeState } = useInitiativeStore(
+    useShallow((state) => ({
+      setEntries: state.setEntries,
+      setRollLogs: state.setRollLogs,
+      clearInitiativeState: state.clearInitiativeState,
+    }))
+  );
 
   const createSession = useCallback(
     async (
@@ -249,20 +281,26 @@ export const useSession = () => {
     async (sessionId: string) => {
       await runDedupedSessionLoad(`core:${sessionId}`, async () => {
         try {
-          const { data: mapsData } = await supabase
-            .from('maps')
-            .select('*')
-            .eq('session_id', sessionId)
-            .order('sort_order', { ascending: true });
+          // Fetch both before touching any store. supabase-js reports failures
+          // in `error` rather than throwing, and this runs on every reconnect,
+          // exactly when the network is flaky: a failed query must not be read
+          // as "this table has no maps" and blank the board.
+          const [mapsResult, sessionResult] = await Promise.all([
+            supabase
+              .from('maps')
+              .select('*')
+              .eq('session_id', sessionId)
+              .order('sort_order', { ascending: true }),
+            supabase.from('sessions').select('*').eq('id', sessionId).single(),
+          ]);
+          if (mapsResult.error) throw new Error(`maps: ${mapsResult.error.message}`);
+          if (sessionResult.error) throw new Error(`session: ${sessionResult.error.message}`);
 
+          const mapsData = mapsResult.data;
+          const sessionData = sessionResult.data;
           const uploadedMaps = ((mapsData as DbMap[] | null) ?? []).map(dbMapToMap);
           setMaps(uploadedMaps);
 
-          const { data: sessionData } = await supabase
-            .from('sessions')
-            .select('*')
-            .eq('id', sessionId)
-            .single();
           const uploadedSession =
             sessionData && 'id' in sessionData
               ? dbSessionToSession(sessionData as DbSession)
@@ -276,7 +314,15 @@ export const useSession = () => {
           const uploadedActiveMap = uploadedActiveMapId
             ? uploadedMaps.find((map) => map.id === uploadedActiveMapId) ?? null
             : null;
-          setActiveMap(uploadedActiveMap);
+          // Activating a map clears the selection and refits the view. On a
+          // resync where the active map has not changed, refresh its contents
+          // in place so a reconnect does not throw away the user's zoom and pan.
+          const currentActiveMapId = useMapStore.getState().activeMap?.id ?? null;
+          if (uploadedActiveMap && uploadedActiveMap.id === currentActiveMapId) {
+            useMapStore.getState().updateMap(uploadedActiveMap.id, uploadedActiveMap);
+          } else {
+            setActiveMap(uploadedActiveMap);
+          }
 
           const { data: charactersData } = await supabase
             .from('characters')
@@ -522,10 +568,13 @@ export const useSession = () => {
         .eq('username', currentUser.username);
 
       if (currentUser.isGm) {
+        // Only vacate the GM seat if it is still ours; someone else may have
+        // claimed it since this client last heard.
         await supabase
           .from('sessions')
           .update({ current_gm_username: null })
-          .eq('id', session.id);
+          .eq('id', session.id)
+          .eq('current_gm_username', currentUser.username);
       }
 
       await supabase

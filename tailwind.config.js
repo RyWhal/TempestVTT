@@ -34,8 +34,18 @@ export default {
           950: '#0d1429',
         },
       },
+      // Motion is kept to single elements (a card, a badge, a popover).
+      // Nothing here moves the board or the whole screen.
       animation: {
         'roll-appear': 'roll-appear 0.3s ease-out',
+        'pop-in': 'pop-in 0.16s ease-out',
+        'drawer-in': 'drawer-in 0.2s ease-out',
+        'rise-in': 'rise-in 0.22s ease-out',
+        'fade-in': 'fade-in 0.18s ease-out',
+        'badge-pop': 'badge-pop 0.28s ease-out',
+        'dice-wobble': 'dice-wobble 0.5s ease-in-out infinite',
+        'crit-glow': 'crit-glow 1.6s ease-out 1',
+        'soft-pulse': 'soft-pulse 1.6s ease-in-out infinite',
       },
       keyframes: {
         'roll-appear': {
@@ -52,6 +62,39 @@ export default {
             opacity: '1',
             boxShadow: 'none',
           },
+        },
+        'pop-in': {
+          '0%': { opacity: '0', transform: 'translateX(-6px) scale(0.98)' },
+          '100%': { opacity: '1', transform: 'translateX(0) scale(1)' },
+        },
+        'drawer-in': {
+          '0%': { opacity: '0', transform: 'translateX(10px)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
+        'fade-in': {
+          '0%': { opacity: '0' },
+          '100%': { opacity: '1' },
+        },
+        'rise-in': {
+          '0%': { opacity: '0', transform: 'translateY(8px) scale(0.97)' },
+          '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+        },
+        'badge-pop': {
+          '0%': { transform: 'scale(0.4)' },
+          '60%': { transform: 'scale(1.2)' },
+          '100%': { transform: 'scale(1)' },
+        },
+        'dice-wobble': {
+          '0%, 100%': { transform: 'rotate(-12deg)' },
+          '50%': { transform: 'rotate(12deg)' },
+        },
+        'crit-glow': {
+          '0%': { boxShadow: '0 0 0 0 rgba(251, 191, 36, 0.55)' },
+          '100%': { boxShadow: '0 0 0 14px rgba(251, 191, 36, 0)' },
+        },
+        'soft-pulse': {
+          '0%, 100%': { opacity: '1' },
+          '50%': { opacity: '0.45' },
         },
       },
     },

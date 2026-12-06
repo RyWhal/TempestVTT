@@ -15,6 +15,8 @@ import {
 import { parseNPCHp, formatNPCHp } from '../lib/npcHp';
 import { nanoid } from 'nanoid';
 import { broadcastTokenMove } from '../lib/tokenBroadcast';
+import { useShallow } from 'zustand/react/shallow';
+import { getOwnedStoragePath } from '../lib/storagePaths';
 
 export const useNPCs = () => {
   const session = useSessionStore((state) => state.session);
@@ -29,7 +31,19 @@ export const useNPCs = () => {
     updateNPCInstance,
     removeNPCInstance,
     moveNPCInstance,
-  } = useMapStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      npcTemplates: state.npcTemplates,
+      npcInstances: state.npcInstances,
+      addNPCTemplate: state.addNPCTemplate,
+      updateNPCTemplate: state.updateNPCTemplate,
+      removeNPCTemplate: state.removeNPCTemplate,
+      addNPCInstance: state.addNPCInstance,
+      updateNPCInstance: state.updateNPCInstance,
+      removeNPCInstance: state.removeNPCInstance,
+      moveNPCInstance: state.moveNPCInstance,
+    }))
+  );
   const renameInitiativeSource = useInitiativeStore((state) => state.renameSource);
 
   /**
@@ -150,9 +164,16 @@ export const useNPCs = () => {
           return { success: false, error: error.message };
         }
 
-        // Delete token if exists
-        if (template.tokenUrl) {
-          const storagePath = template.tokenUrl.split('/').slice(-3).join('/');
+        // Placed NPCs copy the template's token URL and outlive the template
+        // (template_id is ON DELETE SET NULL), so keep the file while any of
+        // them still shows it. Never delete files this session did not upload.
+        const stillInUse = useMapStore
+          .getState()
+          .npcInstances.some((instance) => instance.tokenUrl === template.tokenUrl);
+        const storagePath = stillInUse
+          ? null
+          : getOwnedStoragePath(STORAGE_BUCKETS.TOKENS, template.tokenUrl, `npcs/${template.sessionId}/`);
+        if (storagePath) {
           await deleteFile(STORAGE_BUCKETS.TOKENS, storagePath);
         }
 
