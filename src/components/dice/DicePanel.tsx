@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Dices } from 'lucide-react';
 import { useChat } from '../../hooks/useChat';
 import { useCharacters } from '../../hooks/useCharacters';
@@ -10,7 +10,9 @@ import { buildDiceExpression, getPlotDieFaceName, normalizePlotDieResult } from 
 import { useToast } from '../shared/Toast';
 import type { DiceRoll, RollAttempt, RollMode, RollVisibility } from '../../types';
 
-import { playDiceRollSound } from '../../lib/audio';
+import { playDiceRollSound, playRollHighlightSound } from '../../lib/audio';
+import { getResultsHighlight, getRollHighlight } from './dicePresentation';
+import { EmptyState } from '../shared/EmptyState';
 
 const DICE_TYPES = [4, 6, 8, 10, 12, 20, 100] as const;
 const ROLL_MODE_OPTIONS: Array<{ value: RollMode; label: string }> = [
@@ -127,6 +129,9 @@ export const DicePanel: React.FC = () => {
 
     if (!result.success) {
       showToast(result.error || 'Failed to roll dice', 'error');
+    } else if (!showDiceAnimations) {
+      // With 3D dice on, the overlay plays this when the dice settle.
+      playRollHighlightSound(getResultsHighlight(result.results));
     }
   };
 
@@ -150,6 +155,29 @@ export const DicePanel: React.FC = () => {
 
   // Sort newest rolls first (at top)
   const sortedRolls = useMemo(() => [...diceRolls].reverse(), [diceRolls]);
+
+  // Rolls that arrive while the panel is open pop in. History that was already
+  // there (or arrives in bulk when the session loads) stays still.
+  const seenRollIds = useRef<Set<string> | null>(null);
+  const [freshRollIds, setFreshRollIds] = useState<ReadonlySet<string>>(() => new Set());
+  useLayoutEffect(() => {
+    const seen = seenRollIds.current;
+    const ids = diceRolls.map((roll) => roll.id);
+    if (!seen) {
+      seenRollIds.current = new Set(ids);
+      return;
+    }
+    const arrived = ids.filter((id) => !seen.has(id));
+    arrived.forEach((id) => seen.add(id));
+    if (arrived.length > 0 && arrived.length <= 2) {
+      setFreshRollIds((previous) => new Set([...previous, ...arrived]));
+    }
+  }, [diceRolls]);
+
+  const diceInFlight = useChatStore(
+    (state) => state.rollAnimationQueue.length > 0 && state.revealedRollId !== state.rollAnimationQueue[0].id
+  );
+  const showRolling = isRolling || (showDiceAnimations && diceInFlight);
 
   return (
     <div className="h-full min-w-0 flex flex-col bg-transparent text-slate-100">
@@ -301,9 +329,10 @@ export const DicePanel: React.FC = () => {
             <button
               onClick={handleRoll}
               disabled={!canRoll}
-              className="flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1 text-xs font-bold text-white shadow-md shadow-blue-500/20 hover:bg-blue-500 disabled:opacity-40"
+              className="flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1 text-xs font-bold text-white shadow-md shadow-blue-500/20 transition-transform hover:bg-blue-500 active:scale-95 disabled:opacity-40"
             >
-              <Dices className="h-3.5 w-3.5" /> Roll!
+              <Dices className={`h-3.5 w-3.5 ${showRolling ? 'animate-dice-wobble' : ''}`} />
+              {isRolling ? 'Rolling…' : 'Roll!'}
             </button>
           </div>
         </div>
@@ -329,11 +358,15 @@ export const DicePanel: React.FC = () => {
         </div>
 
         {sortedRolls.length === 0 ? (
-          <div className="p-4 text-center text-xs text-slate-500 italic">No dice rolls yet</div>
+          <EmptyState
+            icon={<Dices className="h-5 w-5" />}
+            title="No dice rolls yet"
+            hint="Pick some dice above and let them fly."
+          />
         ) : (
           <div className="space-y-2">
             {sortedRolls.map((roll) => (
-              <DiceRollItem key={roll.id} roll={roll} />
+              <DiceRollItem key={roll.id} roll={roll} isFresh={freshRollIds.has(roll.id)} />
             ))}
           </div>
         )}
@@ -344,9 +377,23 @@ export const DicePanel: React.FC = () => {
 
 interface DiceRollItemProps {
   roll: DiceRoll;
+  isFresh?: boolean;
 }
 
-const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll }) => {
+const HIGHLIGHT_STYLES = {
+  crit: {
+    label: 'Nat 20',
+    card: 'border-amber-400/60 bg-amber-500/[0.07] shadow-amber-500/10',
+    chip: 'border-amber-300/60 bg-amber-400/20 text-amber-100',
+  },
+  fumble: {
+    label: 'Nat 1',
+    card: 'border-rose-500/50 bg-rose-500/[0.06] shadow-rose-500/10',
+    chip: 'border-rose-400/50 bg-rose-500/20 text-rose-100',
+  },
+} as const;
+
+const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll, isFresh = false }) => {
   const accent = usePlayerAccent(roll.username);
   const animationsEnabled = useDiceSettingsStore(state => state.showDiceAnimations);
   const pending = useChatStore(state => state.revealedRollId !== roll.id && state.rollAnimationQueue.some(item => item.id === roll.id));
@@ -395,11 +442,31 @@ const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll }) => {
     }
   }, [roll.createdAt]);
 
+  const resultHidden = animationsEnabled && pending;
+  // Hold the highlight back until the dice have settled, so it never spoils the roll.
+  const highlightKind = resultHidden ? null : getRollHighlight(roll);
+  const highlight = highlightKind ? HIGHLIGHT_STYLES[highlightKind] : null;
+
   return (
-    <div className="rounded-2xl border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs space-y-1.5 shadow-sm" style={{ borderLeft: `3px solid ${accent}` }}>
+    <div
+      data-roll-highlight={highlightKind ?? undefined}
+      className={`rounded-2xl border p-2.5 text-xs space-y-1.5 shadow-sm ${
+        highlight ? highlight.card : 'border-slate-800/80 bg-slate-900/60'
+      } ${isFresh ? 'animate-roll-appear' : ''}`}
+      style={{ borderLeft: `3px solid ${accent}` }}
+    >
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-slate-400">
-        <span className="min-w-0 break-words font-semibold text-slate-200">
+        <span className="flex min-w-0 items-center gap-1.5 break-words font-semibold text-slate-200">
           {roll.characterName || roll.username}
+          {highlight && (
+            <span
+              className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider ${highlight.chip} ${
+                isFresh && highlightKind === 'crit' ? 'animate-crit-glow' : ''
+              }`}
+            >
+              {highlight.label}
+            </span>
+          )}
         </span>
         <span className="min-w-0 flex flex-wrap items-center gap-1.5 break-all font-mono text-[10px] text-slate-500">
           {formattedTime && <span>{formattedTime}</span>}
@@ -408,7 +475,7 @@ const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll }) => {
         </span>
       </div>
 
-      {animationsEnabled && pending ? <div role="status" className="p-2 text-slate-400">{active ? 'Rolling…' : 'Waiting to roll…'}</div> : <div className="space-y-1">
+      {resultHidden ? <div role="status" className="p-2 text-slate-400">{active ? 'Rolling…' : 'Waiting to roll…'}</div> : <div className="space-y-1">
         {attempts.map((att, idx) => {
           const isKept = attempts.length === 1 || keptAttemptIndex === idx;
           const flatRolls = att.dice.flatMap((d) => d.results);

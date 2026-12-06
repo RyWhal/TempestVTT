@@ -32,6 +32,7 @@ export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) =
     const normalizedCode = normalizeSessionCode(sessionCode);
     if (!isValidSessionCodeFormat(normalizedCode)) {
       setExistingPlayers([]);
+      setIsLoadingPlayers(false);
       return;
     }
 

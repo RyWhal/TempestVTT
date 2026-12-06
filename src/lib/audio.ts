@@ -123,3 +123,69 @@ export function playPingSound(): void {
   harmonicOsc.start(t);
   harmonicOsc.stop(t + 0.4);
 }
+
+/**
+ * Play a short tone sequence. Shared by the natural 20 / natural 1 stings.
+ */
+function playToneSequence(
+  notes: Array<{ frequency: number; start: number; duration: number; gain: number }>,
+  type: OscillatorType
+): void {
+  if (useAudioStore.getState().isMuted) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  notes.forEach((note) => {
+    const t = now + note.start;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(note.frequency, t);
+
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(note.gain, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + note.duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(t);
+    osc.stop(t + note.duration + 0.02);
+  });
+}
+
+/**
+ * Natural 20: a quick rising chime.
+ */
+export function playCritSound(): void {
+  playToneSequence(
+    [
+      { frequency: 659.25, start: 0, duration: 0.22, gain: 0.16 },
+      { frequency: 830.61, start: 0.08, duration: 0.24, gain: 0.16 },
+      { frequency: 987.77, start: 0.16, duration: 0.28, gain: 0.16 },
+      { frequency: 1318.51, start: 0.26, duration: 0.6, gain: 0.2 },
+    ],
+    'triangle'
+  );
+}
+
+/**
+ * Natural 1: a short falling "womp".
+ */
+export function playFumbleSound(): void {
+  playToneSequence(
+    [
+      { frequency: 196, start: 0, duration: 0.26, gain: 0.2 },
+      { frequency: 164.81, start: 0.16, duration: 0.3, gain: 0.2 },
+      { frequency: 110, start: 0.34, duration: 0.6, gain: 0.22 },
+    ],
+    'sawtooth'
+  );
+}
+
+export function playRollHighlightSound(highlight: 'crit' | 'fumble' | null): void {
+  if (highlight === 'crit') playCritSound();
+  else if (highlight === 'fumble') playFumbleSound();
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildRollPresentation, canViewRoll } from './dicePresentation';
+import { buildRollPresentation, canViewRoll, getRollHighlight } from './dicePresentation';
 import type { DiceRoll, RollAttempt } from '../../types';
 
 const makeRoll = (dice = [{ type: 'd20', count: 1, results: [17] }]): DiceRoll => ({
@@ -77,5 +77,35 @@ describe('animation visibility', () => {
     roll.visibility = 'self';
     expect(canViewRoll(roll, 'table', viewer)).toBe(true);
     expect(canViewRoll(roll, 'table', { username: 'Shallan', isGm: true })).toBe(false);
+  });
+});
+
+describe('natural 20 and natural 1', () => {
+  it('highlights a single d20 showing 20 or 1, whatever the modifier', () => {
+    expect(getRollHighlight(makeRoll([{ type: 'd20', count: 1, results: [20] }]))).toBe('crit');
+    expect(getRollHighlight(makeRoll([{ type: 'd20', count: 1, results: [1] }]))).toBe('fumble');
+    expect(getRollHighlight(makeRoll([{ type: 'd20', count: 1, results: [17] }]))).toBeNull();
+    // Extra dice alongside the d20 (a d4 from a blessing, say) do not change it.
+    expect(getRollHighlight(makeRoll([
+      { type: 'd20', count: 1, results: [20] }, { type: 'd4', count: 1, results: [1] },
+    ]))).toBe('crit');
+  });
+  it('ignores rolls where "natural" has no meaning', () => {
+    expect(getRollHighlight(makeRoll([{ type: 'd20', count: 2, results: [20, 1] }]))).toBeNull();
+    expect(getRollHighlight(makeRoll([{ type: 'd6', count: 1, results: [1] }]))).toBeNull();
+    expect(getRollHighlight(makeRoll([{ type: 'd100', count: 1, results: [20] }]))).toBeNull();
+    expect(getRollHighlight(makeRoll([]))).toBeNull();
+  });
+  it('judges advantage and disadvantage by the attempt that was kept', () => {
+    const attempt = (value: number): RollAttempt => ({
+      dice: [{ type: 'd20', count: 1, results: [value] }], modifier: 0, subtotal: value, total: value, plotDie: null,
+    });
+    const roll = makeRoll();
+    roll.rollResults = { dice: [], modifier: 0, total: 20, mode: 'advantage', attempts: [attempt(1), attempt(20)], keptAttemptIndex: 1 };
+    expect(getRollHighlight(roll)).toBe('crit');
+    roll.rollResults = { dice: [], modifier: 0, total: 1, mode: 'disadvantage', attempts: [attempt(1), attempt(20)], keptAttemptIndex: 0 };
+    expect(getRollHighlight(roll)).toBe('fumble');
+    roll.rollResults = { dice: [], modifier: 0, total: 12, mode: 'advantage', attempts: [attempt(1), attempt(12)], keptAttemptIndex: 1 };
+    expect(getRollHighlight(roll)).toBeNull();
   });
 });

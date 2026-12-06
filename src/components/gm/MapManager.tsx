@@ -47,6 +47,9 @@ export const MapManager: React.FC = () => {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Clear the input straight away: otherwise picking the same file again after
+    // a failed validation or a cancelled name prompt fires no change event.
+    e.target.value = '';
     if (!file) return;
 
     // Validate
@@ -57,7 +60,13 @@ export const MapManager: React.FC = () => {
     }
 
     // Get dimensions
-    const dimensions = await getImageDimensions(file);
+    let dimensions: { width: number; height: number };
+    try {
+      dimensions = await getImageDimensions(file);
+    } catch {
+      showToast('Could not read image dimensions', 'error');
+      return;
+    }
 
     // Prompt for name
     const name = prompt('Map name:', file.name.replace(/\.[^/.]+$/, ''));
@@ -71,11 +80,6 @@ export const MapManager: React.FC = () => {
       showToast('Map uploaded successfully', 'success');
     } else {
       showToast(result.error || 'Failed to upload map', 'error');
-    }
-
-    // Reset input
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
     }
   };
 

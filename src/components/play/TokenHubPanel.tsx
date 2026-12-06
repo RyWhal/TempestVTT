@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Search, Plus, User, Upload, X } from 'lucide-react';
+import { Search, Plus, User, Upload, X, Users, BookOpen, Ghost } from 'lucide-react';
+import { EmptyState } from '../shared/EmptyState';
 import { useMapStore } from '../../stores/mapStore';
 import { useIsGM } from '../../stores/sessionStore';
 import { useNPCs } from '../../hooks/useNPCs';
@@ -35,12 +36,15 @@ export const TokenHubPanel: React.FC<TokenHubPanelProps> = ({ onClose }) => {
   const handlePlaceAllPCs = async () => {
     if (!activeMap) return;
     const center = getMapViewportCenter();
-    const results = await Promise.all(characters.map((char, index) => {
-      const offset = (index - (characters.length - 1) / 2) * 60;
+    // Leave PCs that are already on this map where their players put them.
+    const placed = tokenPositionsByMap[activeMap.id]?.characters ?? {};
+    const unplaced = characters.filter((char) => !placed[char.id]);
+    const results = await Promise.all(unplaced.map((char, index) => {
+      const offset = (index - (unplaced.length - 1) / 2) * 60;
       return moveCharacterPosition(char.id, center.x + offset, center.y, activeMap.id);
     }));
     const failed = results.filter((result) => !result.success);
-    showToast(failed.length ? `${failed.length} PC placements failed: ${failed[0].error}` : 'Placed all PCs on map', failed.length ? 'error' : 'success');
+    showToast(failed.length ? `${failed.length} PC placements failed: ${failed[0].error}` : 'Placed all unplaced PCs on map', failed.length ? 'error' : 'success');
   };
 
   const { addNPCToMap, createNPCTemplate } = useNPCs();
@@ -261,7 +265,7 @@ export const TokenHubPanel: React.FC<TokenHubPanelProps> = ({ onClose }) => {
 
         {/* Inline Create PC Form (GM only) */}
         {isGM && isCreatingPC && activeTab === 'pcs' && (
-          <div className="mt-3 rounded-xl border border-blue-500/30 bg-slate-950 p-3 text-xs shadow-xl animate-in fade-in">
+          <div className="mt-3 rounded-xl border border-blue-500/30 bg-slate-950 p-3 text-xs shadow-xl animate-rise-in">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <span className="font-semibold text-blue-300">Create New PC</span>
               <button
@@ -308,7 +312,7 @@ export const TokenHubPanel: React.FC<TokenHubPanelProps> = ({ onClose }) => {
 
         {/* Inline Create NPC Form (GM only) */}
         {isGM && isCreatingNPC && activeTab === 'library' && (
-          <div className="mt-3 rounded-xl border border-blue-500/30 bg-slate-950 p-3 text-xs shadow-xl animate-in fade-in">
+          <div className="mt-3 rounded-xl border border-blue-500/30 bg-slate-950 p-3 text-xs shadow-xl animate-rise-in">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <span className="font-semibold text-blue-300">Create New NPC Template</span>
               <button
@@ -410,6 +414,13 @@ export const TokenHubPanel: React.FC<TokenHubPanelProps> = ({ onClose }) => {
               </button>
             )}
 
+            {characters.length === 0 && (
+              <EmptyState
+                icon={<Users className="h-5 w-5" />}
+                title="No heroes at the table yet"
+                hint="Create a character above and it will show up here, ready to place."
+              />
+            )}
             <div className="grid grid-cols-2 gap-2.5">
               {characters.map((pc) => {
                 const isPlaced = Boolean(tokenPositionsByMap[activeMap?.id || '']?.characters[pc.id]);
@@ -498,6 +509,17 @@ export const TokenHubPanel: React.FC<TokenHubPanelProps> = ({ onClose }) => {
           </div>
         )}
 
+        {isGM && currentTab === 'library' && filteredTemplates.length === 0 && (
+          <EmptyState
+            icon={<BookOpen className="h-5 w-5" />}
+            title={npcTemplates.length === 0 ? 'The bestiary is empty' : 'Nothing matches that search'}
+            hint={
+              npcTemplates.length === 0
+                ? 'Add an NPC to the library to spawn it onto any map.'
+                : 'Try a different name or clear the tag filter.'
+            }
+          />
+        )}
         {isGM && currentTab === 'library' && (
           <div className="grid grid-cols-2 gap-2.5">
             {filteredTemplates.map((npc) => (
@@ -543,12 +565,11 @@ export const TokenHubPanel: React.FC<TokenHubPanelProps> = ({ onClose }) => {
         {currentTab === 'active' && (
           <div>
             {activeNpcs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center p-8 text-center text-slate-400">
-                <p className="text-xs font-medium">No active NPCs on this map.</p>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Spawn NPCs from the Library tab to add them to this map.
-                </p>
-              </div>
+              <EmptyState
+                icon={<Ghost className="h-5 w-5" />}
+                title="No NPCs on this map"
+                hint="Spawn some from the Library tab when the party turns the corner."
+              />
             ) : (
               <div className="grid grid-cols-2 gap-2.5">
                 {activeNpcs.map((npc: NPCInstance) => (

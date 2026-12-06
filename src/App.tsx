@@ -7,6 +7,7 @@ import { useSessionStore } from './stores/sessionStore';
 import { useSession } from './hooks/useSession';
 import { useRealtime } from './hooks/useRealtime';
 import { supabase } from './lib/supabase';
+import { useSyncReducedMotionAttribute } from './hooks/useReducedMotion';
 
 const SessionCreate = lazy(async () => {
   const module = await import('./components/session/SessionCreate');
@@ -45,8 +46,9 @@ const AssetCreate = lazy(async () => {
 
 const RouteLoadingFallback: React.FC = () => (
   <main className="tempest-shell flex min-h-screen items-center justify-center px-4 py-10">
-    <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3 text-sm text-slate-300">
-      Loading Tempest Table...
+    <div role="status" className="flex flex-col items-center gap-3 text-center">
+      <img src="/favicon.svg" alt="" className="h-12 w-12 animate-soft-pulse" />
+      <p className="text-xs uppercase tracking-[0.2em] text-tempest-300">Loading Tempest Table…</p>
     </div>
   </main>
 );
@@ -67,6 +69,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 const AppContent: React.FC = () => {
   // Set up realtime subscriptions when in a session
   useRealtime();
+  useSyncReducedMotionAttribute();
   const { joinSession, loadSessionData } = useSession();
   const session = useSessionStore((state) => state.session);
   const currentUser = useSessionStore((state) => state.currentUser);

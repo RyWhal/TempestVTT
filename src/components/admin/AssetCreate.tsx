@@ -38,6 +38,8 @@ export const AssetCreate: React.FC = () => {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
+    // Clear the input so the same file can be picked again after a rejection.
+    e.target.value = '';
     if (!selectedFile) return;
 
     // Validate based on type

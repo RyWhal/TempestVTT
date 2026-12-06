@@ -10,6 +10,7 @@ import {
   broadcastDiceRollHistoryCleared,
 } from '../lib/tokenBroadcast';
 import type { RollMode, RollVisibility, PlotDieResult, RollResults } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 interface RollDiceOptions {
   visibility?: RollVisibility;
@@ -36,7 +37,16 @@ export const useChat = () => {
     addDiceRoll,
     clearDiceRolls,
     resetUnread,
-  } = useChatStore();
+  } = useChatStore(
+    useShallow((state) => ({
+      messages: state.messages,
+      diceRolls: state.diceRolls,
+      addMessage: state.addMessage,
+      addDiceRoll: state.addDiceRoll,
+      clearDiceRolls: state.clearDiceRolls,
+      resetUnread: state.resetUnread,
+    }))
+  );
 
   /**
    * Send a chat message
@@ -141,7 +151,11 @@ export const useChat = () => {
           } else if (roll.visibility === 'self' && roll.username === currentUser.username) {
             addDiceRoll(roll);
           }
-          detachBroadcast('dice', broadcastDiceRoll({ sessionId: session.id, roll }));
+          // The broadcast is a fast path for other players' screens. A roll
+          // marked "self" has no other audience, so it never leaves this client.
+          if (roll.visibility !== 'self') {
+            detachBroadcast('dice', broadcastDiceRoll({ sessionId: session.id, roll }));
+          }
         }
 
         return { success: true, results };

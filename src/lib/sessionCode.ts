@@ -1,21 +1,19 @@
 // Session code generation and validation
 
-// Character set excluding ambiguous characters (0, O, I, 1, L)
+// Character set excluding ambiguous characters (0, O, I, 1). 32 symbols, so a
+// random byte maps onto it without modulo bias (256 % 32 === 0).
 const CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 /**
- * Generate a unique session code in the format XXXX-XXXX
+ * Generate a session code in the format XXXX-XXXX.
+ *
+ * The code is the only thing standing between a stranger and a table, so it is
+ * drawn from the platform CSPRNG rather than Math.random().
  */
 export const generateSessionCode = (): string => {
-  const part1 = Array(4)
-    .fill(0)
-    .map(() => CHARSET[Math.floor(Math.random() * CHARSET.length)])
-    .join('');
-  const part2 = Array(4)
-    .fill(0)
-    .map(() => CHARSET[Math.floor(Math.random() * CHARSET.length)])
-    .join('');
-  return `${part1}-${part2}`;
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const chars = Array.from(bytes, (byte) => CHARSET[byte % CHARSET.length]);
+  return `${chars.slice(0, 4).join('')}-${chars.slice(4).join('')}`;
 };
 
 /**

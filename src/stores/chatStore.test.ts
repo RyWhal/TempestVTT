@@ -60,3 +60,44 @@ describe('roll animation delivery', () => {
     expect(useChatStore.getState().rollAnimationQueue).toHaveLength(1);
   });
 });
+
+describe('unread chat count', () => {
+  const message = (id: string) => ({
+    id, sessionId: 'table', username: 'Shallan', message: 'hi', isGmAnnouncement: false, createdAt: '2026-09-17T00:00:00Z',
+  });
+  it('counts a message once even when it is delivered twice', () => {
+    const store = useChatStore.getState();
+    store.addMessage(message('a'));
+    store.addMessage(message('a'));
+    store.addMessage(message('b'));
+    expect(useChatStore.getState().unreadCount).toBe(2);
+    store.resetUnread();
+    expect(useChatStore.getState().unreadCount).toBe(0);
+  });
+  it('does not count history loaded in bulk', () => {
+    useChatStore.getState().setMessages([message('a'), message('b')]);
+    expect(useChatStore.getState().unreadCount).toBe(0);
+  });
+});
+
+describe('other players\' roll popups', () => {
+  const fresh = (id: string): DiceRoll => ({ ...roll(id), username: 'Shallan', createdAt: new Date().toISOString() });
+  it('announces a roll once across broadcast and database delivery', () => {
+    const store = useChatStore.getState();
+    expect(store.announceRemoteRoll(fresh('a'))).toBe(true);
+    expect(store.announceRemoteRoll(fresh('a'))).toBe(false);
+    expect(useChatStore.getState().remoteRollFeed.map(r => r.id)).toEqual(['a']);
+    store.dismissRemoteRoll('a');
+    expect(useChatStore.getState().remoteRollFeed).toEqual([]);
+    // A late duplicate must not bring a dismissed popup back.
+    expect(store.announceRemoteRoll(fresh('a'))).toBe(false);
+    expect(useChatStore.getState().remoteRollFeed).toEqual([]);
+  });
+  it('keeps at most three popups and skips rolls that are already old', () => {
+    const store = useChatStore.getState();
+    ['a', 'b', 'c', 'd'].forEach(id => store.announceRemoteRoll(fresh(id)));
+    expect(useChatStore.getState().remoteRollFeed.map(r => r.id)).toEqual(['b', 'c', 'd']);
+    expect(store.announceRemoteRoll(roll('ancient'))).toBe(false);
+    expect(useChatStore.getState().remoteRollFeed.map(r => r.id)).toEqual(['b', 'c', 'd']);
+  });
+});

@@ -1,8 +1,16 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Group, Circle, Text, Image as KonvaImage, Ring } from 'react-konva';
 import useImage from 'use-image';
 import { getTokenPixelSize } from '../../lib/tokenSizing';
 import type { TokenSize } from '../../types';
+import { shouldReduceMotion } from '../../stores/motionStore';
+import { useGlidePosition } from './useGlidePosition';
+
+const LIFT_SCALE = 1.07;
+
+/** The stage's DOM container, where the mouse cursor is set. Absent in tests. */
+const stageContainer = (node: any): HTMLElement | null =>
+  node?.getStage?.()?.container?.() ?? null;
 
 export interface TokenProps {
   id: string;
@@ -27,6 +35,8 @@ export interface TokenProps {
   onDragEnd: (x: number, y: number) => void | Promise<void>;
   showResizeControls?: boolean;
   onResize?: (direction: 'increase' | 'decrease') => void;
+  /** False while a map tool (fog, drawing, effects) owns the pointer. */
+  interactive?: boolean;
 }
 
 // Color palette for tokens without images
@@ -70,12 +80,33 @@ export const Token: React.FC<TokenProps> = ({
   onDragStart,
   onDragMove,
   onDragEnd,
+  interactive = true,
 }) => {
   const groupRef = useRef<any>(null);
   const savedPosition = useRef({ x, y });
   savedPosition.current = { x, y };
   const dragSequence = useRef(0);
+  const visualRef = useRef<any>(null);
+  const [isLifted, setIsLifted] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
   const [image] = useImage(imageUrl || '');
+  // Position is applied here, not as props, so other players' moves can glide.
+  const stopGlide = useGlidePosition(groupRef, x, y);
+
+  // Picking a token up lifts it slightly off the table; dropping sets it down.
+  const wasLifted = useRef(false);
+  useEffect(() => {
+    const visual = visualRef.current;
+    if (wasLifted.current === isLifted) return;
+    wasLifted.current = isLifted;
+    if (!visual || typeof visual.scale !== 'function') return;
+    const scale = isLifted ? LIFT_SCALE : 1;
+    if (typeof visual.to === 'function' && !shouldReduceMotion()) {
+      visual.to({ scaleX: scale, scaleY: scale, duration: 0.1 });
+    } else {
+      visual.scale({ x: scale, y: scale });
+    }
+  }, [isLifted]);
 
   const pixelSize = getTokenPixelSize({
     gridCellSize,
@@ -86,6 +117,21 @@ export const Token: React.FC<TokenProps> = ({
   const radius = pixelSize / 2;
   const color = getColorForName(name);
 
+  // A map tool taking over the pointer (or the token going away) ends the hover
+  // without a mouseleave, so the hover ring and cursor are cleared here.
+  const hoverContainer = useRef<HTMLElement | null>(null);
+  const clearHoverCursor = () => {
+    if (hoverContainer.current) hoverContainer.current.style.cursor = '';
+    hoverContainer.current = null;
+  };
+  useEffect(() => {
+    if (!interactive) {
+      setIsHovered(false);
+      clearHoverCursor();
+    }
+  }, [interactive]);
+  useEffect(() => clearHoverCursor, []);
+
   // Don't render hidden NPCs for non-GMs
   if (isHidden && !isGM) {
     return null;
@@ -94,6 +140,8 @@ export const Token: React.FC<TokenProps> = ({
   const handleDragEnd = async (e: any) => {
     const node = e.target;
     const sequence = ++dragSequence.current;
+    setIsLifted(false);
+    if (hoverContainer.current) hoverContainer.current.style.cursor = 'grab';
     try {
       await onDragEnd(node.x(), node.y());
     } finally {
@@ -106,9 +154,25 @@ export const Token: React.FC<TokenProps> = ({
     }
   };
 
-  const handleDragStart = () => {
+  const handleDragStart = (e: any) => {
     dragSequence.current += 1;
+    stopGlide();
+    setIsLifted(true);
+    hoverContainer.current = stageContainer(e?.target) ?? hoverContainer.current;
+    if (hoverContainer.current) hoverContainer.current.style.cursor = 'grabbing';
     onDragStart?.();
+  };
+
+  const handleMouseEnter = (e: any) => {
+    setIsHovered(true);
+    hoverContainer.current = stageContainer(e?.target);
+    if (hoverContainer.current) hoverContainer.current.style.cursor = isDraggable ? 'grab' : 'pointer';
+  };
+
+  const handleMouseLeave = () => {
+    setIsHovered(false);
+    // Mid-drag the pointer can outrun the token; keep the grabbing cursor.
+    if (!isLifted) clearHoverCursor();
   };
 
   const opacity = isHidden ? 0.4 : 1;
@@ -117,17 +181,43 @@ export const Token: React.FC<TokenProps> = ({
     <Group
       ref={groupRef}
       name={`token:${type}:${id}`}
-      x={x}
-      y={y}
       draggable={isDraggable}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
       onDragMove={onDragMove ? event => onDragMove(event.target.x(), event.target.y()) : undefined}
       onClick={onSelect}
       onTap={onSelect}
       opacity={opacity}
     >
-      <Group listening={false}>
+      {/* Offset to the centre so the lift scales around the token's middle. */}
+      <Group ref={visualRef} listening={false} x={radius} y={radius} offsetX={radius} offsetY={radius}>
+        {/* Soft shadow on the table while the token is in hand */}
+        {isLifted && (
+          <Ring
+            x={radius}
+            y={radius + 4}
+            innerRadius={0}
+            outerRadius={radius}
+            fill="rgba(0, 0, 0, 0.35)"
+            shadowColor="black"
+            shadowBlur={14}
+            shadowOpacity={0.7}
+          />
+        )}
+
+        {/* Hover ring: this is the token you are about to pick up */}
+        {isHovered && interactive && !isSelected && !isLifted && (
+          <Ring
+            x={radius}
+            y={radius}
+            innerRadius={radius}
+            outerRadius={radius + 3}
+            fill="rgba(255, 255, 255, 0.45)"
+          />
+        )}
+
         {/* Selection ring */}
         {isSelected && (
           <Ring

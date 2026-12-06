@@ -1,13 +1,31 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, Crown } from 'lucide-react';
+import { Send, Crown, MessageSquare } from 'lucide-react';
 import { useChat } from '../../hooks/useChat';
 import { useSessionStore, useIsGM } from '../../stores/sessionStore';
 import { Button } from '../shared/Button';
+import { useToast } from '../shared/Toast';
+import { EmptyState } from '../shared/EmptyState';
+import { usePlayerAccent } from '../../hooks/usePlayerAccents';
+import { shouldReduceMotion } from '../../stores/motionStore';
+
+/** A player's name in the colour they picked, so a busy chat is easy to scan. */
+const ChatAuthor: React.FC<{ username: string; isGmAnnouncement: boolean }> = ({ username, isGmAnnouncement }) => {
+  const accent = usePlayerAccent(username);
+  return (
+    <span
+      className={`font-medium text-sm ${isGmAnnouncement ? 'text-yellow-400' : ''}`}
+      style={isGmAnnouncement ? undefined : { color: accent }}
+    >
+      {username}
+    </span>
+  );
+};
 
 export const ChatPanel: React.FC = () => {
   const { messages, sendMessage, markAsRead } = useChat();
   const currentUser = useSessionStore((state) => state.currentUser);
   const isGM = useIsGM();
+  const { showToast } = useToast();
 
   const [newMessage, setNewMessage] = useState('');
   const [isGmAnnouncement, setIsGmAnnouncement] = useState(false);
@@ -16,7 +34,7 @@ export const ChatPanel: React.FC = () => {
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView({ behavior: shouldReduceMotion() ? 'auto' : 'smooth' });
     markAsRead();
   }, [messages, markAsRead]);
 
@@ -25,8 +43,13 @@ export const ChatPanel: React.FC = () => {
     if (!newMessage.trim() || isSending) return;
 
     setIsSending(true);
-    await sendMessage(newMessage, isGmAnnouncement);
-    setNewMessage('');
+    const result = await sendMessage(newMessage, isGmAnnouncement);
+    if (result.success) {
+      setNewMessage('');
+    } else {
+      // Keep the draft so a dropped connection does not eat the message.
+      showToast(result.error || 'Message failed to send', 'error');
+    }
     setIsSending(false);
   };
 
@@ -48,9 +71,12 @@ export const ChatPanel: React.FC = () => {
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {messages.length === 0 ? (
-          <div className="text-center text-slate-500 py-8">
-            No messages yet. Start the conversation!
-          </div>
+          <EmptyState
+            icon={<MessageSquare className="h-5 w-5" />}
+            title="No messages yet"
+            hint="Say hello, set the scene, or plot something behind the GM's back."
+            className="py-8"
+          />
         ) : (
           messages.map((msg) => {
             const isOwn = msg.username === currentUser?.username;
@@ -69,15 +95,8 @@ export const ChatPanel: React.FC = () => {
                   {msg.isGmAnnouncement && (
                     <Crown className="w-3 h-3 text-yellow-500 flex-shrink-0" />
                   )}
-                  <span
-                    className={`
-                      font-medium text-sm
-                      ${msg.isGmAnnouncement ? 'text-yellow-400' : 'text-slate-300'}
-                      ${isOwn ? 'text-slate-200' : ''}
-                    `}
-                  >
-                    {msg.username}
-                  </span>
+                  <ChatAuthor username={msg.username} isGmAnnouncement={msg.isGmAnnouncement} />
+                  {isOwn && <span className="text-[10px] uppercase tracking-wide text-slate-500">you</span>}
                   <span className="text-xs text-slate-500">
                     {formatTime(msg.createdAt)}
                   </span>

@@ -24,13 +24,13 @@ export function TokenLayer({ tokens, nameOpacity, interactionEnabled = true }: T
       {visibleTokens.map(token => {
         const key = `${token.type}:${token.id}`;
         const position = dragPositions[key];
-        return <TokenNameLabel key={key} {...token} x={position?.x ?? token.x} y={position?.y ?? token.y} />;
+        return <TokenNameLabel key={key} {...token} x={position?.x ?? token.x} y={position?.y ?? token.y} glide={!position} />;
       })}
     </Layer>
     <Layer name="token-bodies" listening={interactionEnabled}>
       {visibleTokens.map(token => {
         const key = `${token.type}:${token.id}`;
-        return <Token key={key} {...token}
+        return <Token key={key} {...token} interactive={interactionEnabled}
           onDragStart={() => {
             const sequence = ++nextSequence.current;
             sequences.current[key] = sequence;
