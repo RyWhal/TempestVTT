@@ -32,13 +32,16 @@ export const findOpenSpot = (
   return wanted;
 };
 
-/** "Archer" after Archer-1 and Archer-3 becomes "Archer-4". Numbers are never reused. */
+/**
+ * The first is "Archer", then "Archer-2", "Archer-3". A number is not used
+ * again while a higher one is on the map, so nobody mistakes one for another.
+ */
 export const nextTokenName = (base: string, existing: string[]): string => {
   const stem = base.replace(/-\d+$/, '');
   const used = existing.flatMap((name) => {
-    if (name === stem) return [0];
+    if (name === stem) return [1];
     const suffix = name.startsWith(`${stem}-`) ? name.slice(stem.length + 1) : '';
     return /^\d+$/.test(suffix) ? [Number(suffix)] : [];
   });
-  return `${stem}-${Math.max(0, ...used) + 1}`;
+  return used.length === 0 ? base : `${stem}-${Math.max(...used) + 1}`;
 };

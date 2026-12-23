@@ -13,6 +13,7 @@ import { cleanConditions } from '../lib/conditions';
 import { reconcileDrawings } from '../lib/drawingSync';
 import { hasRecentWrite, writeKeys } from '../lib/writeQueue';
 import { applyTokenConditions } from './useTokenConditions';
+import { announceTurn } from './useTurn';
 import {
   dbSessionToSessionPatch,
   dbMapToMap,
@@ -43,6 +44,7 @@ import {
 import {
   clearTokenBroadcastChannel,
   getTokenBroadcastChannel,
+  type InitiativeTurnPayload,
   type RecordsDeletedPayload,
   type TokenConditionsPayload,
   type TokenDragPayload,
@@ -486,9 +488,16 @@ export const useRealtime = () => {
     };
 
     const username = currentUser?.username;
+    const turnTimers = new Set<ReturnType<typeof setTimeout>>();
     channel
       .on('presence', { event: 'sync' }, () => {
         useSessionStore.getState().setOnlineUsernames(Object.keys(channel.presenceState()));
+      })
+      .on('presence', { event: 'join' }, ({ key }) => {
+        // The turn is not stored, so the GM tells whoever sits down mid-fight,
+        // once their own channels have had a moment to open.
+        const { turn } = useInitiativeStore.getState();
+        if (turn && key !== username) turnTimers.add(setTimeout(() => announceTurn(useInitiativeStore.getState().turn), 2000));
       })
       .on('presence', { event: 'leave' }, ({ key }) => {
         // They cannot be holding a token any more, unless another tab is open.
@@ -605,6 +614,14 @@ export const useRealtime = () => {
         initiative_entry: removeEntry,
       }[deleted.kind];
       if (remove) deleted.ids.forEach((id) => remove(id));
+    });
+
+    tokenChannel.on('broadcast', { event: 'initiative_turn' }, ({ payload }) => {
+      const update = payload as InitiativeTurnPayload;
+      if (update?.sessionId !== sessionId) return;
+      const { turn } = update;
+      if (turn !== null && (!Number.isInteger(turn?.round) || (turn.entryId !== null && typeof turn.entryId !== 'string'))) return;
+      useInitiativeStore.getState().setTurn(turn && { entryId: turn.entryId, round: turn.round });
     });
 
     tokenChannel.on('broadcast', { event: 'chat_message' }, ({ payload }) => {
@@ -778,6 +795,7 @@ export const useRealtime = () => {
       highlightTimers.clear();
       lockTimers.forEach((timer) => clearTimeout(timer));
       lockTimers.clear();
+      turnTimers.forEach((timer) => clearTimeout(timer));
       if (channelRef.current) {
         supabase.removeChannel(channelRef.current);
         channelRef.current = null;

@@ -5,6 +5,7 @@ import { ZoomIn, ZoomOut, Maximize } from 'lucide-react';
 import { useMapStore, getFogBrushPixelSize } from '../../stores/mapStore';
 import { useSessionStore, useIsGM } from '../../stores/sessionStore';
 import { useUndoStore } from '../../stores/undoStore';
+import { useInitiativeStore } from '../../stores/initiativeStore';
 import { useCharacters } from '../../hooks/useCharacters';
 import { useNPCs } from '../../hooks/useNPCs';
 import { useMap } from '../../hooks/useMap';
@@ -821,19 +822,23 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     : isEffectActive
       ? `Painting ${effectType}`
       : isDrawActive && drawingTool
-        ? { free: 'Drawing', line: 'Drawing a line', square: 'Drawing a square', circle: 'Drawing a circle', emoji: 'Stamping', eraser: 'Erasing' }[drawingTool]
+        ? { free: 'Drawing', line: 'Drawing a line', square: 'Drawing a square', circle: 'Drawing a circle', triangle: 'Drawing a triangle', emoji: 'Stamping', eraser: 'Erasing' }[drawingTool]
         : isMeasureMode ? 'Measuring' : isPingMode ? 'Click to ping' : null;
   // In quarter steps, so zooming re-renders the labels only now and then.
   const labelScale = Math.min(3, Math.max(1, Math.round(4 / viewportScale) / 4));
 
   // Memoized because zooming and panning render this component constantly
   // while the tokens themselves have not changed.
+  // The token whose turn it is, or null when nobody at the table may know.
+  const turnTokenId = useInitiativeStore((state) =>
+    state.entries.find((entry) => entry.id === state.turn?.entryId)?.sourceId ?? null);
   const showPlayerTokens = Boolean(activeMap?.showPlayerTokens);
   const tokenItems = useMemo((): TokenProps[] => {
     const shared = (type: TokenType, id: string) => ({
       id, type, gridCellSize, tokenSizeOverrideEnabled, mediumTokenSizePx, isGM,
       isSelected: selectedTokenKeys.includes(tokenKey(type, id)),
       isDraggable: canMoveToken(type, id),
+      isSpotlighted: id === turnTokenId,
       onSelect: (event: any) => handleTokenSelect(type, id, event),
       onDragStart: () => handleTokenDragStart(type, id),
       onDragMove: moveDrag,
@@ -854,7 +859,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     ];
   }, [
     currentMapNPCs, placedCharacters, showPlayerTokens, gridCellSize, tokenSizeOverrideEnabled, mediumTokenSizePx,
-    isGM, username, selectedTokenKeys, canMoveToken, handleTokenSelect, handleTokenDragStart, moveDrag, handleTokenDragEnd,
+    isGM, username, turnTokenId, selectedTokenKeys, canMoveToken, handleTokenSelect, handleTokenDragStart, moveDrag, handleTokenDragEnd,
   ]);
 
   return (

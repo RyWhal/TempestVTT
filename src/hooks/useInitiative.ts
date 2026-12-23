@@ -3,14 +3,22 @@ import { supabase } from '../lib/supabase';
 import { useSessionStore } from '../stores/sessionStore';
 import { useMapStore } from '../stores/mapStore';
 import { useInitiativeStore } from '../stores/initiativeStore';
-import type { InitiativePhase, InitiativeVisibility } from '../types';
-import { broadcastRecordsDeleted } from '../lib/tokenBroadcast';
+import { dbInitiativeEntryToInitiativeEntry } from '../types';
+import type { DbInitiativeEntry, InitiativeEntry, InitiativePhase, InitiativeVisibility } from '../types';
+import { broadcastInitiativeTurn, broadcastRecordsDeleted } from '../lib/tokenBroadcast';
 
 interface RollSource {
   sourceType: 'player' | 'npc';
   sourceId: string | null;
   sourceName: string;
 }
+
+/** Show a saved change at once; the same row arrives again over realtime. */
+const applyLocally = (id: string, changes: Partial<InitiativeEntry>) => {
+  const store = useInitiativeStore.getState();
+  const entry = store.entries.find((item) => item.id === id);
+  if (entry) store.upsertEntry({ ...entry, ...changes });
+};
 
 const PLAYER_REROLL_BLOCK_MESSAGE =
   'You are already in the initiative order. Ask the GM to remove you before rolling again.';
@@ -117,6 +125,10 @@ export const useInitiative = () => {
           .eq('id', existingEntryId);
 
         if (error) return { success: false as const, error: error.message };
+        applyLocally(existingEntryId, {
+          sourceName: source.sourceName, rolledByUsername: currentUser.username,
+          modifier, rollValue, total, phase, visibility, isManualOverride: false,
+        });
       } else {
         const { data, error } = await supabase
           .from('initiative_entries')
@@ -132,11 +144,12 @@ export const useInitiative = () => {
             phase,
             visibility,
           })
-          .select('id')
+          .select()
           .single();
 
         if (error) return { success: false as const, error: error.message };
         existingEntryId = data?.id ?? null;
+        if (data) useInitiativeStore.getState().upsertEntry(dbInitiativeEntryToInitiativeEntry(data as DbInitiativeEntry));
       }
 
       const { error: logError } = await supabase.from('initiative_roll_logs').insert({
@@ -276,12 +289,13 @@ export const useInitiative = () => {
           .eq('id', existingEntryId);
 
         if (error) return { success: false, error: error.message };
+        applyLocally(existingEntryId, { phase, ...(currentUser.isGm && visibility !== undefined ? { visibility } : {}) });
         return { success: true };
       } else {
         // Putting a hidden NPC in the order must not announce it to the players.
         const isHiddenNpc = source.sourceType === 'npc' &&
           useMapStore.getState().npcInstances.some((npc) => npc.id === source.sourceId && !npc.isVisible);
-        const { error } = await supabase.from('initiative_entries').insert({
+        const { data, error } = await supabase.from('initiative_entries').insert({
           session_id: session.id,
           source_type: source.sourceType,
           source_id: source.sourceId,
@@ -292,9 +306,10 @@ export const useInitiative = () => {
           total: 0,
           phase,
           visibility: currentUser.isGm ? visibility ?? (isHiddenNpc ? 'gm_only' : 'public') : 'public',
-        });
+        }).select().single();
 
         if (error) return { success: false, error: error.message };
+        if (data) useInitiativeStore.getState().upsertEntry(dbInitiativeEntryToInitiativeEntry(data as DbInitiativeEntry));
         return { success: true };
       }
     },
@@ -321,6 +336,7 @@ export const useInitiative = () => {
 
       const { error } = await supabase.from('initiative_entries').update(dbUpdates).eq('id', id);
       if (error) return { success: false, error: error.message };
+      applyLocally(id, updates);
       return { success: true };
     },
     [currentUser, currentCharacter, entries]
@@ -333,6 +349,8 @@ export const useInitiative = () => {
     if (error) return { success: false, error: error.message };
 
     setEntries([]);
+    useInitiativeStore.getState().setTurn(null);
+    void broadcastInitiativeTurn({ sessionId: session.id, turn: null });
     void broadcastRecordsDeleted({ sessionId: session.id, kind: 'initiative_entry', ids: cleared });
     return { success: true };
   }, [session, currentUser?.isGm, setEntries]);

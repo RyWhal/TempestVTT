@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Trash2, Zap, Clock, Eye, EyeOff, Plus, Swords } from 'lucide-react';
 import { EmptyState } from '../shared/EmptyState';
 import { useInitiative } from '../../hooks/useInitiative';
+import { useTurn } from '../../hooks/useTurn';
+import { turnAfter } from '../../lib/turnOrder';
 import { useCharacters } from '../../hooks/useCharacters';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useToast } from '../shared/Toast';
@@ -36,6 +38,20 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
   } = useInitiative();
 
   const { myCharacter } = useCharacters();
+  const { turn, order, setTurn, nextTurn } = useTurn();
+  const handleTakeTurn = (entry: InitiativeEntry) => setTurn({ entryId: entry.id, round: turn?.round ?? 1 });
+  const handleDelete = async (id: string) => {
+    // Whoever is up next takes over, so the fight does not lose its place.
+    const next = turn?.entryId === id ? turnAfter(order, turn) : null;
+    const result = await deleteEntry(id);
+    if (!result.success) showToast(result.error || 'Unable to remove them from initiative', 'error');
+    else if (turn?.entryId === id) setTurn(next?.entryId === id ? null : next);
+  };
+  const turnControls = isGM && entries.length > 0 ? (
+    <Button size="sm" className="w-full" onClick={nextTurn}>
+      {turn ? `Next turn (round ${turn.round})` : 'Start the first turn'}
+    </Button>
+  ) : null;
 
   const [selectedNpcIds, setSelectedNpcIds] = useState<string[]>([]);
   const [defaultNpcPhase, setDefaultNpcPhase] = useState<InitiativePhase>('fast');
@@ -137,8 +153,8 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
   if (phaseEnabled) {
     return (
       <div className="h-full overflow-y-auto p-3.5 space-y-4 text-slate-100 bg-transparent">
-        {/* Player Fast/Slow Selection Card */}
-        {currentUser && (
+        {/* Player Fast/Slow Selection Card. A GM without a character has no turn of their own. */}
+        {currentUser && (!isGM || myCharacter) && (
           <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-3 shadow-lg space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-300">Your Action Phase</span>
@@ -253,7 +269,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
           </div>
         )}
 
-        {auditView}
+        {turnControls}
         {/* 4-PHASE TURN ORDER DISPLAY */}
         <div className="space-y-3">
           <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
@@ -272,7 +288,9 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
-            onDelete={deleteEntry}
+            onDelete={handleDelete}
+            turnEntryId={turn?.entryId ?? null}
+            onTakeTurn={handleTakeTurn}
           />
 
           {/* Phase 2: Fast Enemies / NPCs */}
@@ -286,7 +304,9 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
-            onDelete={deleteEntry}
+            onDelete={handleDelete}
+            turnEntryId={turn?.entryId ?? null}
+            onTakeTurn={handleTakeTurn}
           />
 
           {/* Phase 3: Slow PCs */}
@@ -300,7 +320,9 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
-            onDelete={deleteEntry}
+            onDelete={handleDelete}
+            turnEntryId={turn?.entryId ?? null}
+            onTakeTurn={handleTakeTurn}
           />
 
           {/* Phase 4: Slow Enemies / NPCs */}
@@ -314,9 +336,12 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
             canTogglePhase={canTogglePhase}
             onTogglePhase={handleToggleEntryPhase}
             onToggleVisibility={handleToggleEntryVisibility}
-            onDelete={deleteEntry}
+            onDelete={handleDelete}
+            turnEntryId={turn?.entryId ?? null}
+            onTakeTurn={handleTakeTurn}
           />
         </div>
+        {auditView}
       </div>
     );
   }
@@ -359,7 +384,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
         }}>Roll and Add Selected NPCs</Button>
         <Button onClick={handleClear}>Clear all</Button>
       </section>}
-      {auditView}
+      {turnControls}
       <div className="bg-slate-950/80 rounded-2xl border border-slate-800 p-3 space-y-2">
         <h3 className="font-semibold text-xs text-slate-300 uppercase tracking-wider">
           Initiative List
@@ -374,9 +399,9 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
         ) : (
           <div className="space-y-1.5">
             {[...entries].sort((a, b) => (b.total ?? 0) - (a.total ?? 0)).map((entry) => (
-              <div key={entry.id} className="rounded-xl border border-slate-800 bg-slate-900/60 p-2.5 flex items-center justify-between text-xs">
+              <div key={entry.id} className={`rounded-xl border p-2.5 flex items-center justify-between text-xs ${entry.id === turn?.entryId ? 'border-amber-500/70 bg-amber-500/10' : 'border-slate-800 bg-slate-900/60'}`}>
                 <div>
-                  <span className="font-bold text-slate-200">{entry.sourceName}</span>
+                  <TurnName entry={entry} isTurn={entry.id === turn?.entryId} onTakeTurn={isGM ? handleTakeTurn : undefined} />
                   <span className="ml-2">Total: {entry.total}</span>
                   <p className="text-[10px] text-slate-400">d20 {entry.rollValue} + modifier {entry.modifier}</p>
                   <p className="text-[10px] text-slate-500">{entry.visibility}</p>
@@ -392,7 +417,7 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
                   <button title={entry.visibility === 'public' ? 'Make GM Only' : 'Make Public to Players'} onClick={() => handleToggleEntryVisibility(entry)}>{entry.visibility === 'public' ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}</button>
                   <button
                     title="Remove from initiative"
-                    onClick={() => deleteEntry(entry.id)}
+                    onClick={() => void handleDelete(entry.id)}
                     className="p-1 text-slate-400 hover:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -404,8 +429,21 @@ export const InitiativePanel: React.FC<InitiativePanelProps> = () => {
           </div>
         )}
       </div>
+      {auditView}
     </div>
   );
+};
+
+/** The name of a combatant. The GM clicks it to give them the turn. */
+const TurnName: React.FC<{ entry: InitiativeEntry; isTurn: boolean; onTakeTurn?: (entry: InitiativeEntry) => void }> = ({
+  entry, isTurn, onTakeTurn,
+}) => {
+  const className = `truncate font-semibold ${isTurn ? 'text-amber-300' : 'text-slate-200'}`;
+  return onTakeTurn ? (
+    <button onClick={() => onTakeTurn(entry)} title={`Give ${entry.sourceName} the turn`} aria-current={isTurn} className={`${className} hover:underline`}>
+      {entry.sourceName}
+    </button>
+  ) : <span aria-current={isTurn} className={className}>{entry.sourceName}</span>;
 };
 
 interface PhaseSectionProps {
@@ -419,6 +457,8 @@ interface PhaseSectionProps {
   onTogglePhase: (entry: InitiativeEntry) => void;
   onToggleVisibility: (entry: InitiativeEntry) => void;
   onDelete: (id: string) => void;
+  turnEntryId: string | null;
+  onTakeTurn: (entry: InitiativeEntry) => void;
 }
 
 const PhaseSection: React.FC<PhaseSectionProps> = ({
@@ -432,6 +472,8 @@ const PhaseSection: React.FC<PhaseSectionProps> = ({
   onTogglePhase,
   onToggleVisibility,
   onDelete,
+  turnEntryId,
+  onTakeTurn,
 }) => {
   return (
     <div className="rounded-2xl border border-slate-800/80 bg-slate-950/90 p-3 shadow-md space-y-2">
@@ -453,10 +495,12 @@ const PhaseSection: React.FC<PhaseSectionProps> = ({
           {entries.map((entry) => (
             <div
               key={entry.id}
-              className="flex items-center justify-between rounded-xl border border-slate-800/90 bg-slate-900/80 p-2 text-xs transition-colors"
+              className={`flex items-center justify-between rounded-xl border p-2 text-xs transition-colors ${
+                entry.id === turnEntryId ? 'border-amber-500/70 bg-amber-500/10' : 'border-slate-800/90 bg-slate-900/80'
+              }`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                <span className="font-semibold text-slate-200 truncate">{entry.sourceName}</span>
+                <TurnName entry={entry} isTurn={entry.id === turnEntryId} onTakeTurn={isGM ? onTakeTurn : undefined} />
                 {entry.visibility === 'gm_only' && (
                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
                     GM Only

@@ -187,7 +187,13 @@ export const useCharacters = () => {
           return { success: false, error: error.message };
         }
 
+        const replaced = getOwnedStoragePath(
+          STORAGE_BUCKETS.TOKENS,
+          useMapStore.getState().characters.find((c) => c.id === characterId)?.tokenUrl ?? null,
+          `characters/${session.id}/`
+        );
         updateCharacter(characterId, { tokenUrl: uploadResult.url });
+        if (replaced) void deleteFile(STORAGE_BUCKETS.TOKENS, replaced);
         return { success: true };
       } catch (error) {
         return {
@@ -209,16 +215,22 @@ export const useCharacters = () => {
       }
 
       try {
-        const { error } = await supabase
+        // Only a free character: two players can press Claim at the same moment.
+        const { data: claimed, error } = await supabase
           .from('characters')
           .update({
             is_claimed: true,
             claimed_by_username: currentUser.username,
           })
-          .eq('id', characterId);
+          .eq('id', characterId)
+          .eq('is_claimed', false)
+          .select('id');
 
         if (error) {
           return { success: false, error: error.message };
+        }
+        if (!claimed?.length) {
+          return { success: false, error: 'Someone else just claimed that character' };
         }
 
         updateCharacter(characterId, {

@@ -137,6 +137,11 @@ export type RecordsDeletedPayload = {
   ids: string[];
 };
 
+export type InitiativeTurnPayload = {
+  sessionId: string;
+  turn: { entryId: string | null; round: number } | null;
+};
+
 const send = async (event: string, payload: { sessionId: string }) => {
   await ensureTokenBroadcastReady(payload.sessionId);
   const channel = getTokenBroadcastChannel(payload.sessionId);
@@ -162,6 +167,8 @@ export const broadcastTokenConditions = (payload: TokenConditionsPayload) =>
   announce('token_conditions', payload);
 export const broadcastRecordsDeleted = (payload: RecordsDeletedPayload) =>
   announce('records_deleted', payload);
+export const broadcastInitiativeTurn = (payload: InitiativeTurnPayload) =>
+  announce('initiative_turn', payload);
 export const broadcastActiveMap = (payload: ActiveMapPayload) => announce('active_map', payload);
 export const broadcastTokenLock = (payload: TokenLockPayload) => send('token_lock', payload);
 export const broadcastTokenUnlock = (payload: TokenLockPayload) => send('token_unlock', payload);

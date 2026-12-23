@@ -24,6 +24,7 @@ import { RemoteRollPopups } from '../dice/RemoteRollPopups';
 import { MapManager } from '../gm/MapManager';
 import { GMSettings } from '../gm/GMSettings';
 import { InitiativePanel } from '../initiative/InitiativePanel';
+import { TurnBar } from '../initiative/TurnBar';
 import { LeftToolbar, type ActivePanelTab } from './LeftToolbar';
 import { TokenHubPanel } from './TokenHubPanel';
 import { PlayerAccentPicker } from './PlayerAccentPicker';
@@ -63,10 +64,13 @@ export const PlaySession: React.FC = () => {
 
     if (activePanel === 'chat' || activePanel === 'dice') {
       void loadChatData(session.id);
-    } else if (activePanel === 'initiative') {
-      void loadInitiativeData(session.id);
     }
-  }, [session?.id, activePanel, connectionStatus, loadChatData, loadInitiativeData]);
+  }, [session?.id, activePanel, connectionStatus, loadChatData]);
+
+  // Token cards and the turn bar show initiative without its panel being open.
+  useEffect(() => {
+    if (session?.id && connectionStatus === 'connected') void loadInitiativeData(session.id);
+  }, [session?.id, connectionStatus, loadInitiativeData]);
 
   useEffect(() => {
     if (isGM && session?.id && connectionStatus === 'connected') {
@@ -269,6 +273,7 @@ export const PlaySession: React.FC = () => {
           </ErrorBoundary>
         </div>
 
+        <TurnBar />
         <PingEdgeArrows drawerOpen={visiblePanel !== null} />
         <DiceRollOverlay drawerOpen={activePanel !== null} />
         <RemoteRollPopups suppressed={visiblePanel === 'dice'} onOpenDice={() => setActivePanel('dice')} />
@@ -285,7 +290,7 @@ export const PlaySession: React.FC = () => {
 
         {/* Collapsible Floating Right Liquid Glass Drawer */}
         {visiblePanel !== null && (
-          <aside className={`absolute right-3 top-14 bottom-3 z-20 ${DRAWER_WIDTH_CLASS} animate-drawer-in flex flex-col rounded-3xl border border-white/15 bg-slate-950/50 backdrop-blur-2xl shadow-2xl overflow-hidden text-slate-100`}>
+          <aside className={`absolute right-3 top-14 bottom-3 z-20 ${DRAWER_WIDTH_CLASS} animate-drawer-in flex flex-col rounded-3xl border border-white/15 bg-slate-950/90 shadow-2xl overflow-hidden text-slate-100`}>
             <div key={visiblePanel} className="flex-1 overflow-hidden animate-fade-in">
               <ErrorBoundary label="This panel">
                 {visiblePanel === 'tokens' && (

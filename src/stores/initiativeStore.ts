@@ -1,9 +1,13 @@
 import { create } from 'zustand';
 import type { InitiativeEntry, InitiativeRollLog } from '../types';
+import type { Turn } from '../lib/turnOrder';
 
 interface InitiativeState {
   entries: InitiativeEntry[];
   rollLogs: InitiativeRollLog[];
+  /** Null when no fight is being tracked. */
+  turn: Turn | null;
+  setTurn: (turn: Turn | null) => void;
   setEntries: (entries: InitiativeEntry[]) => void;
   upsertEntry: (entry: InitiativeEntry) => void;
   removeEntry: (id: string) => void;
@@ -34,6 +38,8 @@ const sortLogs = (logs: InitiativeRollLog[]) =>
 export const useInitiativeStore = create<InitiativeState>()((set) => ({
   entries: [],
   rollLogs: [],
+  turn: null,
+  setTurn: (turn) => set({ turn }),
   setEntries: (entries) => set({ entries: sortEntries(entries) }),
   upsertEntry: (entry) =>
     set((state) => ({
@@ -64,5 +70,5 @@ export const useInitiativeStore = create<InitiativeState>()((set) => ({
         )
       ).slice(0, 200),
     })),
-  clearInitiativeState: () => set({ entries: [], rollLogs: [] }),
+  clearInitiativeState: () => set({ entries: [], rollLogs: [], turn: null }),
 }));

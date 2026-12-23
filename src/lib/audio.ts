@@ -189,3 +189,16 @@ export function playRollHighlightSound(highlight: 'crit' | 'fumble' | null): voi
   if (highlight === 'crit') playCritSound();
   else if (highlight === 'fumble') playFumbleSound();
 }
+
+/**
+ * Your turn: two soft notes, quiet enough to hear every round.
+ */
+export function playTurnSound(): void {
+  playToneSequence(
+    [
+      { frequency: 523.25, start: 0, duration: 0.25, gain: 0.12 },
+      { frequency: 783.99, start: 0.12, duration: 0.45, gain: 0.12 },
+    ],
+    'sine'
+  );
+}
