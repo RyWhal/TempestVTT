@@ -1,5 +1,6 @@
 // types/index.ts - TypeScript type definitions for Tempest Table
 import { normalizeTokenOpacity } from '../lib/tokenAppearance';
+import { cleanConditions } from '../lib/conditions';
 
 export type TokenSize = 'tiny' | 'small' | 'medium' | 'large' | 'huge' | 'gargantuan';
 
@@ -160,6 +161,8 @@ export interface Character {
   tokenUrl: string | null;
   size: TokenSize;
   statusRingColor: string | null;
+  /** Status conditions shown as badges on the token, e.g. "Stunned". */
+  conditions?: string[];
   positionX: number;
   positionY: number;
   isClaimed: boolean;
@@ -193,6 +196,7 @@ export interface NPCInstance {
   tokenUrl: string | null;
   size: TokenSize | null;
   statusRingColor: string | null;
+  conditions?: string[];
   positionX: number;
   positionY: number;
   isVisible: boolean;
@@ -413,6 +417,8 @@ export interface DbCharacter {
   token_url: string | null;
   size: TokenSize | null;
   status_ring_color: string | null;
+  /** Added by migration 021. */
+  conditions?: string[] | null;
   position_x: number;
   position_y: number;
   is_claimed: boolean;
@@ -452,6 +458,8 @@ export interface DbNPCInstance {
   token_url: string | null;
   size: TokenSize | null;
   status_ring_color: string | null;
+  /** Added by migration 021. */
+  conditions?: string[] | null;
   position_x: number;
   position_y: number;
   is_visible: boolean;
@@ -562,6 +570,52 @@ export function dbMapToMap(db: DbMap): Map {
   };
 }
 
+/**
+ * Realtime leaves a large column out of an UPDATE when that column did not
+ * change (Postgres stores it out of line and does not log it again). A missing
+ * column therefore means "unchanged", never "empty": reading it as empty wiped
+ * the fog off every screen when the GM touched any other map setting.
+ */
+export function omitUnsentColumns<Row extends object, Value extends object>(
+  row: Row,
+  value: Value,
+  columns: Partial<Record<keyof Row & string, keyof Value & string>>
+): Partial<Value> {
+  const patch: Partial<Value> = { ...value };
+  for (const [column, field] of Object.entries(columns) as Array<[string, keyof Value]>) {
+    if (!(column in row)) delete patch[field];
+  }
+  return patch;
+}
+
+export const dbMapToMapPatch = (db: DbMap): Partial<Map> & { id: string } => ({
+  ...omitUnsentColumns(db, dbMapToMap(db), {
+    fog_data: 'fogData',
+    drawing_data: 'drawingData',
+    effect_data: 'effectData',
+  }),
+  id: db.id,
+});
+
+export const dbCharacterToCharacterPatch = (db: DbCharacter): Partial<Character> & { id: string } => ({
+  ...omitUnsentColumns(db, dbCharacterToCharacter(db), {
+    inventory: 'inventory', notes: 'notes', conditions: 'conditions',
+  }),
+  id: db.id,
+});
+
+export const dbNPCInstanceToNPCInstancePatch = (
+  db: DbNPCInstance
+): Partial<NPCInstance> & { id: string } => ({
+  ...omitUnsentColumns(db, dbNPCInstanceToNPCInstance(db), { notes: 'notes', conditions: 'conditions' }),
+  id: db.id,
+});
+
+export const dbSessionToSessionPatch = (db: DbSession): Partial<Session> & { id: string } => ({
+  ...omitUnsentColumns(db, dbSessionToSession(db), { notepad_content: 'notepadContent' }),
+  id: db.id,
+});
+
 export function dbCharacterToCharacter(db: DbCharacter): Character {
   return {
     id: db.id,
@@ -570,6 +624,7 @@ export function dbCharacterToCharacter(db: DbCharacter): Character {
     tokenUrl: db.token_url,
     size: db.size || 'medium',
     statusRingColor: db.status_ring_color,
+    conditions: cleanConditions(db.conditions),
     positionX: db.position_x,
     positionY: db.position_y,
     isClaimed: db.is_claimed,
@@ -614,6 +669,7 @@ export function dbNPCInstanceToNPCInstance(db: DbNPCInstance): NPCInstance {
     tokenUrl: db.token_url,
     size: db.size,
     statusRingColor: db.status_ring_color,
+    conditions: cleanConditions(db.conditions),
     positionX: db.position_x,
     positionY: db.position_y,
     isVisible: db.is_visible,

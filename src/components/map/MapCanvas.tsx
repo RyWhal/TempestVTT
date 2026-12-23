@@ -1,17 +1,16 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
-import { Stage, Layer, Image as KonvaImage, Circle, Text, Group } from 'react-konva';
+import { Stage, Layer, Image as KonvaImage, Circle } from 'react-konva';
 import useImage from 'use-image';
-import {
-  ZoomIn,
-  ZoomOut,
-  Maximize,
-} from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize } from 'lucide-react';
 import { useMapStore, getFogBrushPixelSize } from '../../stores/mapStore';
 import { useSessionStore, useIsGM } from '../../stores/sessionStore';
+import { useUndoStore } from '../../stores/undoStore';
 import { useCharacters } from '../../hooks/useCharacters';
 import { useNPCs } from '../../hooks/useNPCs';
 import { useMap } from '../../hooks/useMap';
-import { broadcastTokenLock, broadcastTokenUnlock, broadcastMapPing } from '../../lib/tokenBroadcast';
+import { broadcastMapPing } from '../../lib/tokenBroadcast';
+import { fogStrokeTolerance, PEN_STROKE_TOLERANCE, simplifyStroke } from '../../lib/strokes';
+import { hasModifier, isTypingTarget } from '../../lib/keyboard';
 import { TokenLayer } from './TokenLayer';
 import type { TokenProps } from './Token';
 import { TokenPopover } from './TokenPopover';
@@ -19,16 +18,17 @@ import { GridOverlay } from './GridOverlay';
 import { FogLayer } from './FogLayer';
 import { DrawingLayer } from './DrawingLayer';
 import { MapEffectsLayer } from './MapEffectsLayer';
-import type { FogRegion, DrawingRegion, DrawingShape, TokenSize, MapEffectTile, MapPing } from '../../types';
+import { PingMarker } from './PingMarker';
+import { ERASER_RADIUS, findDrawingAt } from './drawingHitTest';
+import { tokenKey, useTokenMoves, type TokenType } from './useTokenMoves';
+import type { FogRegion, DrawingRegion, DrawingShape, TokenSize, MapEffectTile } from '../../types';
 import { isDrawingColor } from '../../types';
 import { nanoid } from 'nanoid';
 import { useToast } from '../shared/Toast';
 import { useSharedMeasurements } from '../../hooks/useSharedMeasurements';
 import { useMeasurementSettingsStore } from '../../stores/measurementSettingsStore';
 import { MeasurementOverlay } from './MeasurementOverlay';
-import { usePlayerAccent } from '../../hooks/usePlayerAccents';
 import { useShallow } from 'zustand/react/shallow';
-import { useReducedMotion } from '../../hooks/useReducedMotion';
 
 const TOKEN_SIZE_ORDER: TokenSize[] = [
   'tiny',
@@ -39,96 +39,18 @@ const TOKEN_SIZE_ORDER: TokenSize[] = [
   'gargantuan',
 ];
 
-interface PingMarkerProps {
-  ping: MapPing;
-  onComplete: (id: string) => void;
-}
+interface Point { x: number; y: number }
 
-const PingMarker: React.FC<PingMarkerProps> = ({ ping, onComplete }) => {
-  const accent = usePlayerAccent(ping.username);
-  const reducedMotion = useReducedMotion();
-  const [frame, setFrame] = useState(0);
+/** What the pointer is doing between press and release with a map tool. */
+type Gesture =
+  | { kind: 'fog-brush'; mapId: string; mode: FogRegion['type']; brushSize: number; points: Point[] }
+  | { kind: 'fog-rect'; mapId: string; mode: FogRegion['type']; start: Point; end: Point }
+  | { kind: 'draw'; mapId: string; region: DrawingRegion }
+  | { kind: 'erase' }
+  | { kind: 'measure' }
+  | { kind: 'effect'; mapId: string; removing: boolean; before: MapEffectTile[]; last: string };
 
-  useEffect(() => {
-    const startTime = Date.now();
-    const duration = 3500;
-
-    // Reduced motion: a still marker that simply stays for the same time.
-    if (reducedMotion) {
-      const timeout = setTimeout(() => onComplete(ping.id), duration);
-      return () => clearTimeout(timeout);
-    }
-
-    const interval = setInterval(() => {
-      const elapsed = Date.now() - startTime;
-      if (elapsed >= duration) {
-        clearInterval(interval);
-        onComplete(ping.id);
-      } else {
-        setFrame(elapsed);
-      }
-    }, 30);
-
-    return () => clearInterval(interval);
-  }, [ping.id, onComplete, reducedMotion]);
-
-  const progress = reducedMotion ? 0.3 : Math.min(1, frame / 3500);
-
-  // Outer ripple 1
-  const ripple1Radius = 10 + progress * 80;
-  const ripple1Opacity = Math.max(0, 1 - progress);
-
-  // Staggered ripple 2
-  const progress2 = (progress + 0.35) % 1;
-  const ripple2Radius = 10 + progress2 * 80;
-  const ripple2Opacity = progress > 0.15 ? Math.max(0, 1 - progress2) : 0;
-
-  // Blinking inner red dot
-  const pulse = reducedMotion ? 0.5 : Math.abs(Math.sin(frame * 0.012));
-  const dotRadius = 9 + pulse * 4;
-  const dotOpacity = 0.85 + pulse * 0.15;
-
-  return (
-    <Group x={ping.x} y={ping.y}>
-      <Circle
-        radius={ripple1Radius}
-        stroke={accent}
-        strokeWidth={3}
-        opacity={ripple1Opacity * 0.9}
-        listening={false}
-      />
-      <Circle
-        radius={ripple2Radius}
-        stroke={accent}
-        strokeWidth={2}
-        opacity={ripple2Opacity * 0.7}
-        listening={false}
-      />
-      <Circle
-        radius={18}
-        fill={accent}
-        opacity={0.35 * dotOpacity}
-        listening={false}
-      />
-      <Circle
-        radius={dotRadius}
-        fill={accent}
-        stroke="#ffffff"
-        strokeWidth={2.5}
-        shadowColor={accent}
-        shadowBlur={18}
-        shadowOpacity={1}
-        opacity={dotOpacity}
-        listening={false}
-      />
-      {ping.username && <Text x={-90} y={-40} width={180} align="center" text={ping.username}
-        fontSize={14} fontStyle="bold" fill={accent} stroke="#0f172a" strokeWidth={0.5} listening={false} />}
-    </Group>
-  );
-};
-
-// Matches the smallest reach of the eraser's hit test.
-const ERASER_RING_RADIUS = 24;
+const NO_POINTS: Point[] = [];
 
 interface MapCanvasProps {
   isMeasureMode?: boolean;
@@ -138,7 +60,6 @@ interface MapCanvasProps {
 export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isPingMode = false }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<any>(null);
-
 
   const activeMap = useMapStore((state) => state.activeMap);
   const {
@@ -160,17 +81,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     drawingEmojiScale,
     effectPaintMode,
     effectType,
-    addDrawingRegion,
     removeDrawingRegion,
     setEffectData,
-    setViewportScale,
     setViewportPosition,
+    zoomAround,
     setStageSize,
     selectToken,
     clearSelection,
     tokenLocks,
-    setTokenLock,
-    clearTokenLock,
     pings,
     addPing,
     removePing,
@@ -196,17 +114,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
       drawingEmojiScale: state.drawingEmojiScale,
       effectPaintMode: state.effectPaintMode,
       effectType: state.effectType,
-      addDrawingRegion: state.addDrawingRegion,
       removeDrawingRegion: state.removeDrawingRegion,
       setEffectData: state.setEffectData,
-      setViewportScale: state.setViewportScale,
       setViewportPosition: state.setViewportPosition,
+      zoomAround: state.zoomAround,
       setStageSize: state.setStageSize,
       selectToken: state.selectToken,
       clearSelection: state.clearSelection,
       tokenLocks: state.tokenLocks,
-      setTokenLock: state.setTokenLock,
-      clearTokenLock: state.clearTokenLock,
       pings: state.pings,
       addPing: state.addPing,
       removePing: state.removePing,
@@ -229,30 +144,54 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const sharedMeasurements = useSharedMeasurements({ sessionId: session?.id, mapId: activeMap?.id,
     owner: currentUser?.username, privateMeasurement: isGM && privateMeasurement });
   const { begin: beginMeasurement, move: moveMeasurement, release: releaseMeasurement,
-    dismiss: dismissMeasurement, isDragging: isMeasuring } = sharedMeasurements;
+    dismiss: dismissMeasurement } = sharedMeasurements;
   const tokenPositionsByMap = useMapStore((state) => state.tokenPositionsByMap);
   const measureShape = useMapStore((state) => state.measureShape);
-  const { characters, moveCharacterPosition, updateCharacterDetails } = useCharacters();
-  const { currentMapNPCs, moveNPCPosition, updateNPCInstanceDetails } = useNPCs();
-  const { updateFogData, updateDrawingData, updateEffectData, eraseDrawingRegions } = useMap();
+  const { characters } = useCharacters();
+  const { currentMapNPCs, updateNPCInstanceDetails } = useNPCs();
+  const { updateFogData, addDrawing, updateEffectData, eraseDrawingRegions } = useMap();
   const { showToast } = useToast();
-  const erasedByMap = useRef(new Map<string, Set<string>>());
+  const pushUndo = useUndoStore((state) => state.push);
+  const activeMapId = activeMap?.id ?? null;
+
+  // ---- Which tool has the pointer ----
+  const [isSpaceHeld, setIsSpaceHeld] = useState(false);
+  const [isPinching, setIsPinching] = useState(false);
+  const canDrawOnMap = isGM || Boolean(session?.allowPlayersDrawings);
+  const isDrawActive = Boolean(canDrawOnMap && drawingTool);
+  const isFogActive = Boolean(isGM && fogToolMode);
+  const isEffectActive = Boolean(isGM && effectPaintMode && activeMap?.effectsEnabled && activeMap.gridEnabled);
+  const hasTool = isPingMode || isMeasureMode || isEffectActive || isFogActive || isDrawActive;
+  /** Holding Space lends the pointer back to the map, to pan without leaving the tool. */
+  const toolHasPointer = hasTool && !isSpaceHeld;
+
+  // ---- Erasing: gone from the screen at once, saved as one batch per stroke ----
+  const erasedByMap = useRef(new Map<string, Map<string, DrawingRegion>>());
   const flushErasing = useCallback(() => {
-    for (const [mapId, ids] of erasedByMap.current) {
-      void eraseDrawingRegions(mapId, [...ids]).then((result) => {
-        if (!result.success) showToast(result.error || 'Unable to save erasing; reload to restore server state', 'error');
+    for (const [mapId, erased] of erasedByMap.current) {
+      const drawings = [...erased.values()];
+      void eraseDrawingRegions(mapId, [...erased.keys()]).then((result) => {
+        if (!result.success) {
+          showToast(result.error || 'Unable to save erasing; reload to restore server state', 'error');
+          return;
+        }
+        pushUndo({
+          label: drawings.length === 1 ? 'erased drawing' : `${drawings.length} erased drawings`,
+          run: async () => {
+            const results = await Promise.all(drawings.map((drawing) => addDrawing(mapId, drawing)));
+            return results.find((item) => !item.success) ?? { success: true };
+          },
+        });
       });
     }
     erasedByMap.current.clear();
-  }, [eraseDrawingRegions, showToast]);
+  }, [eraseDrawingRegions, addDrawing, pushUndo, showToast]);
   const flushErasingRef = useRef(flushErasing);
   flushErasingRef.current = flushErasing;
-  useEffect(() => () => flushErasingRef.current(), [activeMap?.id, drawingTool]);
-  const canDrawOnMap = isGM || Boolean(session?.allowPlayersDrawings);
+  useEffect(() => () => flushErasingRef.current(), [activeMapId, drawingTool]);
 
   const placedCharacters = useMemo(() => {
-    if (!activeMap) return [];
-    const mapPositions = tokenPositionsByMap[activeMap.id]?.characters;
+    const mapPositions = activeMapId ? tokenPositionsByMap[activeMapId]?.characters : undefined;
     if (!mapPositions) return [];
     return characters
       .filter((char) => Boolean(mapPositions[char.id]))
@@ -261,23 +200,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
         positionX: mapPositions[char.id].x,
         positionY: mapPositions[char.id].y,
       }));
-  }, [activeMap, characters, tokenPositionsByMap]);
+  }, [activeMapId, characters, tokenPositionsByMap]);
 
   useEffect(() => {
     clearSelection();
-  }, [activeMap?.id, clearSelection]);
+  }, [activeMapId, clearSelection]);
 
-  const [mapImage] = useImage(activeMap?.imageUrl || '');
-  const [currentFogStroke, setCurrentFogStroke] = useState<{ x: number; y: number }[]>([]);
-  const [isPainting, setIsPainting] = useState(false);
-  const [rectStart, setRectStart] = useState<{ x: number; y: number } | null>(null);
-  const [rectEnd, setRectEnd] = useState<{ x: number; y: number } | null>(null);
-  const [currentDrawing, setCurrentDrawing] = useState<DrawingRegion | null>(null);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [isErasing, setIsErasing] = useState(false);
+  const [mapImage, mapImageStatus] = useImage(activeMap?.imageUrl || '');
+  const [fogPreview, setFogPreview] = useState<{ points: Point[]; start: Point | null; end: Point | null } | null>(null);
+  const [drawingPreview, setDrawingPreview] = useState<DrawingRegion | null>(null);
   const [selectedTokenKeys, setSelectedTokenKeys] = useState<string[]>([]);
-  const [groupDragStartPositions, setGroupDragStartPositions] = useState<Record<string, { x: number; y: number }>>({});
-  const [effectPulse, setEffectPulse] = useState(0);
+  const [isTokenHeld, setIsTokenHeld] = useState(false);
 
   const syncStageSize = useCallback(() => {
     if (!containerRef.current) return;
@@ -312,7 +245,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   // Fit map to view once per map, when its image has loaded and the stage has
   // a size. Later resizes (window, devtools, rotation) keep the user's zoom/pan.
   const fittedMapIdRef = useRef<string | null>(null);
-  const activeMapId = activeMap?.id ?? null;
   useEffect(() => {
     if (!activeMapId || !mapImage || stageWidth <= 0 || stageHeight <= 0) return;
     if (fittedMapIdRef.current === activeMapId) return;
@@ -324,25 +256,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     }, 100);
     return () => clearTimeout(timer);
   }, [activeMapId, mapImage, stageWidth, stageHeight, fitMapToView]);
-
-  useEffect(() => {
-    setCurrentDrawing(null);
-    setIsDrawing(false);
-  }, [activeMap?.id]);
-
-  useEffect(() => {
-    setIsPainting(false);
-    setCurrentFogStroke([]);
-    setRectStart(null);
-    setRectEnd(null);
-  }, [activeMap?.id, fogToolMode, fogToolShape]);
-
-  useEffect(() => {
-    if (!drawingTool || !canDrawOnMap) {
-      setCurrentDrawing(null);
-      setIsDrawing(false);
-    }
-  }, [drawingTool, canDrawOnMap]);
 
   useEffect(() => {
     if (!isMeasureMode) {
@@ -360,28 +273,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [dismissMeasurement]);
 
-  // The pulse re-renders this whole component 25 times a second, so only run it
-  // while the active map actually has animated effect tiles on it.
-  const hasAnimatedEffects = Boolean(
-    activeMap?.effectsEnabled && activeMap.gridEnabled && activeMap.effectData.length > 0
-  );
-  const reducedMotion = useReducedMotion();
-  useEffect(() => {
-    if (!hasAnimatedEffects || reducedMotion) return;
-    const timer = window.setInterval(() => setEffectPulse((prev) => (prev + 1) % 100000), 40);
-    return () => window.clearInterval(timer);
-  }, [hasAnimatedEffects, reducedMotion]);
-
-  // Handle wheel zoom
+  // ---- Zoom and pan ----
   const handleWheel = useCallback(
     (e: any) => {
       e.evt.preventDefault();
-
-      const stage = stageRef.current;
-      if (!stage) return;
-
-      const oldScale = viewportScale;
-      const pointer = stage.getPointerPosition();
+      const pointer = stageRef.current?.getPointerPosition();
       if (!pointer) return;
 
       // Scale by how far the wheel moved rather than a fixed step per event:
@@ -391,26 +287,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
       if (!rawDelta) return; // purely horizontal scroll
       const delta = Math.max(-100, Math.min(100, rawDelta));
       const sensitivity = e.evt.ctrlKey ? 0.01 : 0.001;
-      const newScale = Math.max(0.1, Math.min(5, oldScale * Math.exp(-delta * sensitivity)));
-
-      // Calculate new position to zoom towards pointer
-      const mousePointTo = {
-        x: (pointer.x - viewportX) / oldScale,
-        y: (pointer.y - viewportY) / oldScale,
-      };
-
-      const newPos = {
-        x: pointer.x - mousePointTo.x * newScale,
-        y: pointer.y - mousePointTo.y * newScale,
-      };
-
-      setViewportScale(newScale);
-      setViewportPosition(newPos.x, newPos.y);
+      zoomAround(Math.exp(-delta * sensitivity), pointer);
     },
-    [viewportScale, viewportX, viewportY, setViewportScale, setViewportPosition]
+    [zoomAround]
   );
 
-  // Handle stage drag
   const handleDragEnd = useCallback(
     (e: any) => {
       if (e.target === stageRef.current) {
@@ -420,20 +301,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     [setViewportPosition]
   );
 
-  // Handle background click to deselect
-  const handleStageClick = useCallback(
+  // ---- Selecting tokens ----
+  const wasPinched = useRef(false);
+  // The map image and drawings take no clicks, so the stage itself is the background.
+  const handleBackgroundClick = useCallback(
     (e: any) => {
-      if (e.target === stageRef.current || e.target.attrs?.name === 'background') {
-        clearSelection();
-        setSelectedTokenKeys([]);
-      }
+      if (e.target !== stageRef.current || wasPinched.current) return;
+      clearSelection();
+      setSelectedTokenKeys([]);
     },
     [clearSelection]
-  );
-
-  const buildTokenKey = useCallback(
-    (type: 'character' | 'npc', id: string) => `${type}:${id}`,
-    []
   );
 
   useEffect(() => {
@@ -443,256 +320,100 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
       setSelectedTokenKeys((prev) => (prev.length ? [] : prev));
       return;
     }
-    const key = buildTokenKey(selectedTokenType, selectedTokenId);
+    const key = tokenKey(selectedTokenType, selectedTokenId);
     setSelectedTokenKeys((prev) => (prev.includes(key) ? prev : [key]));
-  }, [selectedTokenId, selectedTokenType, buildTokenKey]);
+  }, [selectedTokenId, selectedTokenType]);
 
-  /**
-   * Apply a click to the selection. Returns false when a modifier-click removed
-   * the token from the selection, so callers do not treat it as "selected".
-   */
-  const applyTokenClick = useCallback(
-    (type: 'character' | 'npc', id: string, isAdditive: boolean): boolean => {
-      const tokenKey = buildTokenKey(type, id);
+  const handleTokenSelect = useCallback(
+    (type: TokenType, id: string, event?: any) => {
+      const key = tokenKey(type, id);
+      const isAdditive = Boolean(event?.evt?.shiftKey || event?.evt?.ctrlKey || event?.evt?.metaKey);
 
       if (!isAdditive) {
-        setSelectedTokenKeys([tokenKey]);
+        setSelectedTokenKeys([key]);
         selectToken(id, type);
-        return true;
+        return;
       }
 
-      if (!selectedTokenKeys.includes(tokenKey)) {
-        setSelectedTokenKeys([...selectedTokenKeys, tokenKey]);
+      if (!selectedTokenKeys.includes(key)) {
+        setSelectedTokenKeys([...selectedTokenKeys, key]);
         selectToken(id, type);
-        return true;
+        return;
       }
 
       // Modifier-click on a selected token removes it. If it was the primary
       // token (the one the popover shows), hand that role to another one.
-      const remaining = selectedTokenKeys.filter((key) => key !== tokenKey);
+      const remaining = selectedTokenKeys.filter((other) => other !== key);
       setSelectedTokenKeys(remaining);
       if (selectedTokenId === id && selectedTokenType === type) {
         const nextKey = remaining[remaining.length - 1];
         if (nextKey) {
           const separator = nextKey.indexOf(':');
-          selectToken(nextKey.slice(separator + 1), nextKey.slice(0, separator) as 'character' | 'npc');
+          selectToken(nextKey.slice(separator + 1), nextKey.slice(0, separator) as TokenType);
         } else {
           clearSelection();
         }
       }
-      return false;
     },
-    [buildTokenKey, selectedTokenKeys, selectedTokenId, selectedTokenType, selectToken, clearSelection]
+    [selectedTokenKeys, selectedTokenId, selectedTokenType, selectToken, clearSelection]
   );
 
-
-  const handleTokenDragStart = useCallback(
-    async (id: string, type: 'character' | 'npc') => {
-      if (!session || !currentUser) return;
-      const tokenKey = buildTokenKey(type, id);
-      setTokenLock(tokenKey, currentUser.username);
-      const draggedKey = buildTokenKey(type, id);
-      if (selectedTokenKeys.includes(draggedKey) && selectedTokenKeys.length > 1) {
-        const positions: Record<string, { x: number; y: number }> = {};
-        selectedTokenKeys.forEach((key) => {
-          const [tokenType, tokenId] = key.split(':') as ['character' | 'npc', string];
-          if (tokenType === 'character') {
-            const token = characters.find((char) => char.id === tokenId);
-            if (token) positions[key] = { x: token.positionX, y: token.positionY };
-          } else {
-            const token = currentMapNPCs.find((npc) => npc.id === tokenId);
-            if (token) positions[key] = { x: token.positionX, y: token.positionY };
-          }
-        });
-        setGroupDragStartPositions(positions);
-      } else {
-        setGroupDragStartPositions({});
-      }
-      await broadcastTokenLock({
-        sessionId: session.id,
-        tokenId: id,
-        tokenType: type,
-        username: currentUser.username,
-      });
-    },
-    [session, currentUser, buildTokenKey, setTokenLock, selectedTokenKeys, characters, currentMapNPCs]
-  );
-
-  // Handle token movement
-  const handleTokenDragEnd = useCallback(
-    async (id: string, type: 'character' | 'npc', x: number, y: number) => {
-      if (!session || !currentUser) return;
-      const tokenKey = buildTokenKey(type, id);
-
-      const draggedKey = buildTokenKey(type, id);
-      const multiDrag = selectedTokenKeys.includes(draggedKey) && selectedTokenKeys.length > 1;
-
-      try {
-        let results: { success: boolean; error?: string }[] = [];
-        if (multiDrag) {
-          const start = groupDragStartPositions[draggedKey];
-          if (start) {
-            const deltaX = x - start.x;
-            const deltaY = y - start.y;
-            results = await Promise.all(
-              selectedTokenKeys.map((key) => {
-                const [tokenType, tokenId] = key.split(':') as ['character' | 'npc', string];
-                const origin = groupDragStartPositions[key];
-                if (!origin) return Promise.resolve({ success: true });
-                const nextX = origin.x + deltaX;
-                const nextY = origin.y + deltaY;
-                return tokenType === 'character'
-                  ? moveCharacterPosition(tokenId, nextX, nextY)
-                  : moveNPCPosition(tokenId, nextX, nextY);
-              })
-            );
-          }
-        } else if (type === 'character') {
-          results = [await moveCharacterPosition(id, x, y)];
-        } else {
-          results = [await moveNPCPosition(id, x, y)];
-        }
-        const failures = results.filter((result) => !result.success);
-        if (failures.length) showToast(`${failures.length} token move(s) failed: ${failures[0].error || 'Unable to save position'}`, 'error');
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Unable to save token position', 'error');
-      } finally {
-        setGroupDragStartPositions({});
-        clearTokenLock(tokenKey);
-        void broadcastTokenUnlock({
-          sessionId: session.id,
-          tokenId: id,
-          tokenType: type,
-          username: currentUser.username,
-        }).catch(() => undefined);
-      }
-    },
-    [
-      session,
-      currentUser,
-      buildTokenKey,
-      moveCharacterPosition,
-      moveNPCPosition,
-      selectedTokenKeys,
-      groupDragStartPositions,
-      clearTokenLock,
-      showToast,
-    ]
-  );
-
-  // Can user move this token?
+  // ---- Moving tokens ----
+  const allowPlayersMoveNpcs = session?.allowPlayersMoveNpcs ?? true;
+  const username = currentUser?.username;
   const canMoveToken = useCallback(
-    (type: 'character' | 'npc', id: string) => {
+    (type: TokenType, id: string) => {
       if (isGM) return true;
-      if (!currentUser) return false;
-      const tokenKey = buildTokenKey(type, id);
-      const lockOwner = tokenLocks[tokenKey];
-      if (lockOwner && lockOwner !== currentUser.username) return false;
-      return true;
+      if (!username) return false;
+      if (type === 'npc' && !allowPlayersMoveNpcs) return false;
+      const lockOwner = tokenLocks[tokenKey(type, id)];
+      return !lockOwner || lockOwner === username;
     },
-    [isGM, currentUser, tokenLocks, buildTokenKey]
+    [isGM, username, allowPlayersMoveNpcs, tokenLocks]
   );
+  const { startDrag, moveDrag, endDrag, nudge, isDragging } = useTokenMoves({
+    stageRef, selectedKeys: selectedTokenKeys, canMove: canMoveToken,
+  });
+  const handleTokenDragStart = useCallback((type: TokenType, id: string) => {
+    setIsTokenHeld(true);
+    startDrag(type, id);
+  }, [startDrag]);
+  const handleTokenDragEnd = useCallback((type: TokenType, id: string, x: number, y: number) => {
+    setIsTokenHeld(false);
+    return endDrag(type, id, x, y);
+  }, [endDrag]);
 
-  const handleNPCSelect = useCallback(
-    async (npcId: string, event?: any) => {
-      const npc = currentMapNPCs.find((entry) => entry.id === npcId);
-      if (!npc) return;
-
-      const isAdditive = Boolean(event?.evt?.shiftKey || event?.evt?.ctrlKey || event?.evt?.metaKey);
-      const isAlreadySelected = selectedTokenId === npcId && selectedTokenType === 'npc';
-      applyTokenClick('npc', npcId, isAdditive);
-
-      // A plain second click on the selected NPC offers a rename. Modifier
-      // clicks only edit the selection and must never open the prompt.
-      const canRename = isGM || session?.allowPlayersRenameNpcs;
-      if (isAdditive || !isAlreadySelected || !canRename) return;
-
-      const nextName = prompt('Rename NPC', npc.displayName || 'NPC');
-      if (nextName === null) return;
-      const trimmed = nextName.trim();
-      if (!trimmed || trimmed === npc.displayName) return;
-
-      await updateNPCInstanceDetails(npcId, { displayName: trimmed });
-    },
-    [
-      currentMapNPCs,
-      applyTokenClick,
-      selectedTokenId,
-      selectedTokenType,
-      isGM,
-      session?.allowPlayersRenameNpcs,
-      updateNPCInstanceDetails,
-    ]
-  );
-
-  const handleCharacterResize = useCallback(
-    async (characterId: string, direction: 'increase' | 'decrease') => {
-      const character = characters.find((entry) => entry.id === characterId);
-      if (!character) return;
-
-      const currentSize = character.size || 'medium';
-      const currentIndex = TOKEN_SIZE_ORDER.indexOf(currentSize);
-      if (currentIndex < 0) return;
-      const nextIndex =
-        direction === 'increase'
-          ? Math.min(TOKEN_SIZE_ORDER.length - 1, currentIndex + 1)
-          : Math.max(0, currentIndex - 1);
-      if (nextIndex === currentIndex) return;
-
-      await updateCharacterDetails(characterId, { size: TOKEN_SIZE_ORDER[nextIndex] });
-    },
-    [characters, updateCharacterDetails]
-  );
-
-  const handleCharacterSelect = useCallback(
-    (characterId: string, event?: any) => {
-      const isAdditive = Boolean(event?.evt?.shiftKey || event?.evt?.ctrlKey || event?.evt?.metaKey);
-      applyTokenClick('character', characterId, isAdditive);
-    },
-    [applyTokenClick]
-  );
-
-  const handleNPCResize = useCallback(
-    async (npcId: string, direction: 'increase' | 'decrease') => {
-      const npc = currentMapNPCs.find((entry) => entry.id === npcId);
-      if (!npc) return;
-      const canResize = isGM || session?.allowPlayersMoveNpcs;
-      if (!canResize) return;
-
-      const currentSize = npc.size || 'medium';
-      const currentIndex = TOKEN_SIZE_ORDER.indexOf(currentSize);
-      if (currentIndex < 0) return;
-      const nextIndex =
-        direction === 'increase'
-          ? Math.min(TOKEN_SIZE_ORDER.length - 1, currentIndex + 1)
-          : Math.max(0, currentIndex - 1);
-
-      if (nextIndex === currentIndex) return;
-      await updateNPCInstanceDetails(npcId, { size: TOKEN_SIZE_ORDER[nextIndex] });
-    },
-    [currentMapNPCs, isGM, session?.allowPlayersMoveNpcs, updateNPCInstanceDetails]
-  );
-
-  // Convert screen coordinates to map coordinates
+  // ---- Map coordinates ----
   const screenToMap = useCallback(
-    (screenX: number, screenY: number) => {
-      return {
-        x: (screenX - viewportX) / viewportScale,
-        y: (screenY - viewportY) / viewportScale,
-      };
-    },
+    (screenX: number, screenY: number) => ({
+      x: (screenX - viewportX) / viewportScale,
+      y: (screenY - viewportY) / viewportScale,
+    }),
     [viewportX, viewportY, viewportScale]
   );
+
+  const mapWidth = activeMap?.width ?? 0;
+  const mapHeight = activeMap?.height ?? 0;
+  /** Where the pointer is on the map, kept inside its edges. */
+  const getMapPoint = useCallback((): Point | null => {
+    const pointer = stageRef.current?.getPointerPosition?.();
+    if (!pointer) return null;
+    const point = screenToMap(pointer.x, pointer.y);
+    return {
+      x: Math.max(0, Math.min(mapWidth, point.x)),
+      y: Math.max(0, Math.min(mapHeight, point.y)),
+    };
+  }, [screenToMap, mapWidth, mapHeight]);
 
   // A ring the size of the fog brush or eraser, so you can see what a stroke
   // will touch before you make it. It is moved directly on the canvas node:
   // tracking the pointer through React state would re-render the whole map.
   const brushRingRef = useRef<any>(null);
   const brushRingRadius =
-    fogToolMode && isGM && fogToolShape === 'brush'
+    isFogActive && fogToolShape === 'brush'
       ? getFogBrushPixelSize(fogBrushSize) / 2
-      : canDrawOnMap && drawingTool === 'eraser'
-      ? ERASER_RING_RADIUS
+      : isDrawActive && drawingTool === 'eraser'
+      ? ERASER_RADIUS
       : null;
   const moveBrushRing = useCallback(() => {
     const ring = brushRingRef.current;
@@ -706,25 +427,85 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     if (ring && typeof ring.visible === 'function') ring.visible(false);
   }, []);
 
-  const clampToMapBounds = useCallback(
-    (point: { x: number; y: number }) => {
-      if (!activeMap) return point;
+  // ---- Tool gestures ----
+  // The stroke in progress lives in a ref and is drawn at most once per frame.
+  // Release always commits what the pointer actually did, even when React has
+  // not yet rendered the last movement.
+  const gesture = useRef<Gesture | null>(null);
+  const previewFrame = useRef<number | null>(null);
 
-      return {
-        x: Math.max(0, Math.min(activeMap.width, point.x)),
-        y: Math.max(0, Math.min(activeMap.height, point.y)),
-      };
-    },
-    [activeMap]
-  );
+  const showPreview = useCallback(() => {
+    if (previewFrame.current !== null) return;
+    previewFrame.current = requestAnimationFrame(() => {
+      previewFrame.current = null;
+      const current = gesture.current;
+      if (current?.kind === 'fog-brush') setFogPreview({ points: [...current.points], start: null, end: null });
+      else if (current?.kind === 'fog-rect') setFogPreview({ points: NO_POINTS, start: current.start, end: current.end });
+      else if (current?.kind === 'draw') setDrawingPreview({ ...current.region, points: [...current.region.points] });
+    });
+  }, []);
+
+  const endPreview = useCallback(() => {
+    if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
+    previewFrame.current = null;
+    setFogPreview(null);
+    setDrawingPreview(null);
+  }, []);
+
+  /** Drop the gesture without saving it. Anything already erased stays erased. */
+  const cancelGesture = useCallback(() => {
+    const current = gesture.current;
+    gesture.current = null;
+    endPreview();
+    if (current?.kind === 'erase') flushErasingRef.current();
+    if (current?.kind === 'measure') dismissMeasurement();
+    if (current?.kind === 'effect') setEffectData(current.mapId, current.before);
+  }, [endPreview, dismissMeasurement, setEffectData]);
+
+  // Switching map or tool mid-stroke abandons the stroke.
+  useEffect(() => cancelGesture, [
+    activeMapId, fogToolMode, fogToolShape, drawingTool, canDrawOnMap, isEffectActive, cancelGesture,
+  ]);
+
+  const sendPing = useCallback((point: Point) => {
+    if (!activeMapId) return;
+    const ping = {
+      id: `ping_${nanoid(10)}`, mapId: activeMapId, x: point.x, y: point.y, username,
+    };
+    addPing({ ...ping, createdAt: Date.now() });
+    if (session?.id) void broadcastMapPing({ sessionId: session.id, ...ping }).catch(() => undefined);
+  }, [activeMapId, username, addPing, session?.id]);
+
+  const eraseAt = useCallback((mapId: string, point: Point) => {
+    const found = findDrawingAt(useMapStore.getState().drawingData, point);
+    if (!found) return;
+    const erased = erasedByMap.current.get(mapId) ?? new Map<string, DrawingRegion>();
+    erased.set(found.id, found);
+    erasedByMap.current.set(mapId, erased);
+    removeDrawingRegion(mapId, found.id);
+  }, [removeDrawingRegion]);
+
+  const paintEffectAt = useCallback((current: Extract<Gesture, { kind: 'effect' }>, point: Point) => {
+    const map = useMapStore.getState().activeMap;
+    if (!map || map.id !== current.mapId || map.gridCellSize <= 0) return;
+    const gridX = Math.floor((point.x - map.gridOffsetX) / map.gridCellSize);
+    const gridY = Math.floor((point.y - map.gridOffsetY) / map.gridCellSize);
+    const cell = `${gridX},${gridY}`;
+    if (current.last === cell) return;
+    current.last = cell;
+    const others = map.effectData.filter((tile) => tile.gridX !== gridX || tile.gridY !== gridY);
+    setEffectData(map.id, current.removing ? others : [
+      ...others, { id: nanoid(), gridX, gridY, type: effectType, seed: Math.floor(Math.random() * 100000) },
+    ]);
+  }, [effectType, setEffectData]);
 
   const createDrawingRegion = useCallback(
-    (shape: DrawingShape, startPoint: { x: number; y: number }): DrawingRegion | null => {
+    (shape: DrawingShape, startPoint: Point): DrawingRegion | null => {
       if (!isDrawingColor(drawingColor)) return null;
       return {
         id: nanoid(),
         authorRole: isGM ? 'gm' : 'player',
-        authorUsername: currentUser?.username,
+        authorUsername: username,
         shape,
         points: shape === 'free' ? [startPoint] : [startPoint, startPoint],
         strokeWidth: drawingStrokeWidth,
@@ -735,357 +516,288 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
         createdAt: new Date().toISOString(),
       };
     },
-    [drawingColor, drawingStrokeWidth, drawingEmoji, drawingEmojiScale, isGM, currentUser?.username]
+    [drawingColor, drawingStrokeWidth, drawingEmoji, drawingEmojiScale, isGM, username]
   );
 
-  const getDrawingBounds = useCallback((region: DrawingRegion) => {
-    const xs = region.points.map((point) => point.x);
-    const ys = region.points.map((point) => point.y);
-    let minX = Math.min(...xs);
-    let maxX = Math.max(...xs);
-    let minY = Math.min(...ys);
-    let maxY = Math.max(...ys);
-
-    if (region.shape === 'emoji') {
-      const halfSize = Math.max(20, region.strokeWidth * 8 * (region.emojiScale ?? 1)) / 2;
-      minX -= halfSize;
-      maxX += halfSize;
-      minY -= halfSize;
-      maxY += halfSize;
-    }
-
-    return { minX, maxX, minY, maxY };
-  }, []);
-
-  const eraseAtPoint = useCallback(
-    (mapPos: { x: number; y: number }) => {
-      if (!activeMap || !canDrawOnMap) return;
-
-      const pointToSegmentDist = (
-        p: { x: number; y: number },
-        v: { x: number; y: number },
-        w: { x: number; y: number }
-      ) => {
-        const l2 = (w.x - v.x) ** 2 + (w.y - v.y) ** 2;
-        if (l2 === 0) return Math.hypot(p.x - v.x, p.y - v.y);
-        let t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
-        t = Math.max(0, Math.min(1, t));
-        return Math.hypot(p.x - (v.x + t * (w.x - v.x)), p.y - (v.y + t * (w.y - v.y)));
-      };
-
-      const reversed = [...useMapStore.getState().drawingData].reverse();
-      const erased = reversed.find((region) => {
-        const hitRadius = Math.max(ERASER_RING_RADIUS, (region.strokeWidth || 3) * 4);
-        const { minX, maxX, minY, maxY } = getDrawingBounds(region);
-
-        if (
-          mapPos.x < minX - hitRadius ||
-          mapPos.x > maxX + hitRadius ||
-          mapPos.y < minY - hitRadius ||
-          mapPos.y > maxY + hitRadius
-        ) {
-          return false;
-        }
-
-        if (region.shape === 'emoji') {
-          return true;
-        }
-
-        const points = region.points;
-        if (!points || points.length === 0) return false;
-        if (points.length === 1) {
-          return Math.hypot(mapPos.x - points[0].x, mapPos.y - points[0].y) <= hitRadius;
-        }
-
-        for (let i = 0; i < points.length - 1; i++) {
-          const dist = pointToSegmentDist(mapPos, points[i], points[i + 1]);
-          if (dist <= hitRadius) {
-            return true;
-          }
-        }
-        return false;
-      });
-
-      if (erased) {
-        const ids = erasedByMap.current.get(activeMap.id) ?? new Set<string>();
-        ids.add(erased.id);
-        erasedByMap.current.set(activeMap.id, ids);
-        removeDrawingRegion(activeMap.id, erased.id);
-      }
-    },
-    [activeMap, canDrawOnMap, drawingData, getDrawingBounds, removeDrawingRegion, updateDrawingData]
-  );
-
-  const handleDrawingMouseDown = useCallback(
-    (_e?: unknown) => {
-      if (!drawingTool || !activeMap || !canDrawOnMap) return;
-
-      const stage = stageRef.current;
-      if (!stage) return;
-
-      const pointer = stage.getPointerPosition();
-      const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-
-      if (drawingTool === 'eraser') {
-        setIsErasing(true);
-        eraseAtPoint(mapPos);
-        return;
-      }
-
-      const newRegion = createDrawingRegion(drawingTool, mapPos);
-      if (!newRegion) return;
-
-      setIsDrawing(true);
-      setCurrentDrawing(newRegion);
-    },
-    [
-      drawingTool,
-      activeMap,
-      canDrawOnMap,
-      clampToMapBounds,
-      screenToMap,
-      createDrawingRegion,
-      eraseAtPoint,
-    ]
-  );
-
-  const handleDrawingMouseMove = useCallback(
-    (_e?: unknown) => {
-      if (!drawingTool || !canDrawOnMap) return;
-
-      const stage = stageRef.current;
-      if (!stage) return;
-
-      const pointer = stage.getPointerPosition();
-      const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-
-      if (drawingTool === 'eraser') {
-        if (isErasing) {
-          eraseAtPoint(mapPos);
-        }
-        return;
-      }
-
-      if (!isDrawing || !currentDrawing) return;
-
-      setCurrentDrawing((prev) => {
-        if (!prev) return prev;
-        if (prev.shape === 'free') {
-          const lastPoint = prev.points[prev.points.length - 1];
-          if (lastPoint && lastPoint.x === mapPos.x && lastPoint.y === mapPos.y) {
-            return prev;
-          }
-          return { ...prev, points: [...prev.points, mapPos] };
-        }
-
-        const nextPoints = [...prev.points];
-        nextPoints[nextPoints.length - 1] = mapPos;
-        return { ...prev, points: nextPoints };
-      });
-    },
-    [drawingTool, canDrawOnMap, isErasing, eraseAtPoint, isDrawing, currentDrawing, clampToMapBounds, screenToMap]
-  );
-
-  const handleDrawingMouseUp = useCallback(
-    (_e?: unknown) => {
-      if (drawingTool === 'eraser') {
-        setIsErasing(false);
-        flushErasing();
-        return;
-      }
-
-      if (!isDrawing || !currentDrawing || !activeMap || !canDrawOnMap) return;
-
-    const start = currentDrawing.points[0];
-    const end = currentDrawing.points[currentDrawing.points.length - 1];
-    const delta = start && end ? Math.hypot(end.x - start.x, end.y - start.y) : 0;
-    const hasEnoughPoints =
-      currentDrawing.shape === 'free'
-        ? currentDrawing.points.length > 1
-        : currentDrawing.shape === 'emoji'
-          ? true
-          : delta > 5;
-
-    if (hasEnoughPoints) {
-      const newDrawingData = [...drawingData, currentDrawing];
-      addDrawingRegion(activeMap.id, currentDrawing);
-      void updateDrawingData(activeMap.id, newDrawingData);
-    }
-
-    setIsDrawing(false);
-    setCurrentDrawing(null);
-  }, [
-    isDrawing,
-    currentDrawing,
-    activeMap,
-    drawingData,
-    addDrawingRegion,
-    updateDrawingData,
-    flushErasing,
-    drawingTool,
-    canDrawOnMap,
-  ]);
-
-
-  const handleEffectPaint = useCallback((_e?: unknown) => {
-    if (!effectPaintMode || !isGM || !activeMap?.effectsEnabled || !activeMap.gridEnabled) return;
-
-    const stage = stageRef.current;
-    if (!stage) return;
-
-    const pointer = stage.getPointerPosition();
-    const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-    const gridX = Math.floor((mapPos.x - activeMap.gridOffsetX) / activeMap.gridCellSize);
-    const gridY = Math.floor((mapPos.y - activeMap.gridOffsetY) / activeMap.gridCellSize);
-    if (gridX < 0 || gridY < 0) return;
-
-    const existing = activeMap.effectData.find((tile) => tile.gridX === gridX && tile.gridY === gridY);
-    const nextTiles: MapEffectTile[] = existing
-      ? existing.type === effectType
-        ? activeMap.effectData.filter((tile) => tile.id !== existing.id)
-        : activeMap.effectData.map((tile) =>
-            tile.id === existing.id
-              ? { ...tile, type: effectType, seed: Math.floor(Math.random() * 100000) }
-              : tile
-          )
-      : [
-          ...activeMap.effectData,
-          { id: nanoid(), gridX, gridY, type: effectType, seed: Math.floor(Math.random() * 100000) },
-        ];
-
-    setEffectData(activeMap.id, nextTiles);
-    void updateEffectData(activeMap.id, nextTiles);
-  }, [
-    effectPaintMode,
-    isGM,
-    activeMap,
-    clampToMapBounds,
-    screenToMap,
-    effectType,
-    setEffectData,
-    updateEffectData,
-  ]);
-
-  // Fog painting handlers
-  const handleFogMouseDown = useCallback(
-    (_e: unknown) => {
-      if (!fogToolMode || !isGM || !activeMap) return;
-
-      const stage = stageRef.current;
-      if (!stage) return;
-
-      const pointer = stage.getPointerPosition();
-      const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-
-      if (fogToolShape === 'rectangle') {
-        setRectStart(mapPos);
-        setRectEnd(mapPos);
-      } else {
-        setIsPainting(true);
-        setCurrentFogStroke([mapPos]);
-      }
-    },
-    [fogToolMode, fogToolShape, isGM, activeMap, screenToMap, clampToMapBounds]
-  );
-
-  const handleFogMouseMove = useCallback(
-    (_e: unknown) => {
-      if (!fogToolMode || !isGM) return;
-
-      const stage = stageRef.current;
-      if (!stage) return;
-
-      const pointer = stage.getPointerPosition();
-      const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-
-      if (fogToolShape === 'rectangle' && rectStart) {
-        setRectEnd(mapPos);
-      } else if (isPainting) {
-        setCurrentFogStroke((prev) => {
-          const lastPoint = prev[prev.length - 1];
-          if (lastPoint && lastPoint.x === mapPos.x && lastPoint.y === mapPos.y) {
-            return prev;
-          }
-          return [...prev, mapPos];
-        });
-      }
-    },
-    [fogToolMode, fogToolShape, isGM, isPainting, rectStart, screenToMap, clampToMapBounds]
-  );
-
-  const handleFogMouseUp = useCallback(async (_e?: unknown) => {
-    if (!fogToolMode || !isGM || !activeMap) return;
-
-    // Snapshot the gesture and reset tool state before the save round trip.
-    // Otherwise a plain click (one point) never cleared `isPainting`, so later
-    // hover movement kept painting and was committed when the cursor left the
-    // canvas; and movement during the await kept extending a finished stroke.
-    const stroke = isPainting ? currentFogStroke : [];
-    const rect = fogToolShape === 'rectangle' && rectStart && rectEnd ? { start: rectStart, end: rectEnd } : null;
-    setIsPainting(false);
-    setCurrentFogStroke([]);
-    setRectStart(null);
-    setRectEnd(null);
-
-    const isWithinMap = (point: { x: number; y: number }) =>
-      point.x >= 0 && point.y >= 0 && point.x <= activeMap.width && point.y <= activeMap.height;
-
-    let newRegion: FogRegion | null = null;
-
-    if (rect) {
-      // Create rectangle fog region constrained to map bounds
-      const minX = Math.max(0, Math.min(rect.start.x, rect.end.x));
-      const minY = Math.max(0, Math.min(rect.start.y, rect.end.y));
-      const maxX = Math.min(activeMap.width, Math.max(rect.start.x, rect.end.x));
-      const maxY = Math.min(activeMap.height, Math.max(rect.start.y, rect.end.y));
-
-      // Only create if rectangle has some size
-      if (maxX - minX > 5 && maxY - minY > 5) {
-        newRegion = {
-          type: fogToolMode,
-          // 4 corners forming a closed path
-          points: [
-            { x: minX, y: minY },
-            { x: maxX, y: minY },
-            { x: maxX, y: maxY },
-            { x: minX, y: maxY },
-            { x: minX, y: minY },
-          ],
-          brushSize: Math.max(maxX - minX, maxY - minY),
-        };
-      }
-    } else if (stroke.length > 0) {
-      const boundedStroke = stroke.filter(isWithinMap);
-      // A click without a drag is a single round dab of the brush.
-      const points = boundedStroke.length === 1 ? [boundedStroke[0], boundedStroke[0]] : boundedStroke;
-
-      if (points.length > 1) {
-        newRegion = {
-          type: fogToolMode,
-          points,
-          brushSize: getFogBrushPixelSize(fogBrushSize),
-        };
-      }
-    }
-
-    if (!newRegion) return;
-
+  const saveFogRegion = useCallback(async (mapId: string, region: FogRegion) => {
+    const fogNow = () => useMapStore.getState().maps.find((map) => map.id === mapId)?.fogData ?? [];
     // Append to the latest fog in the store, not the copy captured when this
     // handler was created, so two quick strokes cannot overwrite each other.
-    const latestMap = useMapStore.getState().maps.find((map) => map.id === activeMap.id) ?? activeMap;
-    await updateFogData(activeMap.id, [...latestMap.fogData, newRegion]);
+    const result = await updateFogData(mapId, [...fogNow(), region]);
+    if (!result.success) {
+      showToast(result.error || 'Unable to save fog', 'error');
+      return;
+    }
+    pushUndo({
+      label: 'fog stroke',
+      run: async () => {
+        const fog = fogNow();
+        const wanted = JSON.stringify(region);
+        const index = fog.map((item) => item === region || JSON.stringify(item) === wanted).lastIndexOf(true);
+        if (index === -1) return { success: false, error: 'The fog has been reset since then' };
+        return updateFogData(mapId, fog.filter((_, position) => position !== index));
+      },
+    });
+  }, [updateFogData, pushUndo, showToast]);
+
+  const saveDrawing = useCallback(async (mapId: string, drawing: DrawingRegion) => {
+    const result = await addDrawing(mapId, drawing);
+    if (!result.success) {
+      showToast(result.error || 'Unable to save drawing', 'error');
+      return;
+    }
+    pushUndo({ label: 'drawing', run: () => eraseDrawingRegions(mapId, [drawing.id]) });
+  }, [addDrawing, eraseDrawingRegions, pushUndo, showToast]);
+
+  const saveEffects = useCallback(async (mapId: string, before: MapEffectTile[]) => {
+    const tiles = useMapStore.getState().maps.find((map) => map.id === mapId)?.effectData ?? [];
+    if (tiles === before) return;
+    // Tiles were shown as they were painted. Saving starts from the earlier
+    // ones, so that they are what comes back if it fails.
+    setEffectData(mapId, before);
+    const result = await updateEffectData(mapId, tiles);
+    if (!result.success) {
+      showToast(result.error || 'Unable to save effects', 'error');
+      return;
+    }
+    pushUndo({ label: 'effect', run: () => updateEffectData(mapId, before) });
+  }, [setEffectData, updateEffectData, pushUndo, showToast]);
+
+  const finishGesture = useCallback(() => {
+    const current = gesture.current;
+    if (!current) return;
+    gesture.current = null;
+    endPreview();
+
+    if (current.kind === 'measure') releaseMeasurement();
+    else if (current.kind === 'erase') flushErasing();
+    else if (current.kind === 'effect') void saveEffects(current.mapId, current.before);
+    else if (current.kind === 'draw') {
+      const { region } = current;
+      const first = region.points[0];
+      const last = region.points[region.points.length - 1];
+      const isWorthKeeping =
+        region.shape === 'emoji' ||
+        (region.shape === 'free' ? region.points.length > 1 : Math.hypot(last.x - first.x, last.y - first.y) > 5);
+      if (!isWorthKeeping) return;
+      void saveDrawing(current.mapId, region.shape === 'free'
+        ? { ...region, points: simplifyStroke(region.points, PEN_STROKE_TOLERANCE) }
+        : region);
+    } else if (current.kind === 'fog-rect') {
+      const minX = Math.min(current.start.x, current.end.x);
+      const minY = Math.min(current.start.y, current.end.y);
+      const maxX = Math.max(current.start.x, current.end.x);
+      const maxY = Math.max(current.start.y, current.end.y);
+      if (maxX - minX <= 5 || maxY - minY <= 5) return;
+      void saveFogRegion(current.mapId, {
+        type: current.mode,
+        // 4 corners forming a closed path
+        points: [
+          { x: minX, y: minY },
+          { x: maxX, y: minY },
+          { x: maxX, y: maxY },
+          { x: minX, y: maxY },
+          { x: minX, y: minY },
+        ],
+        brushSize: Math.max(maxX - minX, maxY - minY),
+      });
+    } else {
+      const points = simplifyStroke(current.points, fogStrokeTolerance(current.brushSize));
+      void saveFogRegion(current.mapId, {
+        type: current.mode,
+        // A click without a drag is a single round dab of the brush.
+        points: points.length === 1 ? [points[0], points[0]] : points,
+        brushSize: current.brushSize,
+      });
+    }
+  }, [endPreview, releaseMeasurement, flushErasing, saveEffects, saveDrawing, saveFogRegion]);
+
+  const beginGesture = useCallback((e?: any) => {
+    if (!activeMapId || e?.evt?.button) return; // only the main button uses tools
+    const point = getMapPoint();
+    if (!point) return;
+    if (!toolHasPointer) {
+      if (!hasTool && e?.evt?.altKey) sendPing(point);
+      else if (!hasTool) dismissMeasurement();
+      return;
+    }
+    // A release outside the window never arrives; finish that stroke first.
+    if (gesture.current) finishGesture();
+
+    if (isPingMode) {
+      sendPing(point);
+      return;
+    }
+    if (isMeasureMode) {
+      gesture.current = { kind: 'measure' };
+      beginMeasurement(point, measureShape);
+      return;
+    }
+    dismissMeasurement();
+
+    if (isEffectActive) {
+      const map = useMapStore.getState().activeMap;
+      if (!map) return;
+      const gridX = Math.floor((point.x - map.gridOffsetX) / map.gridCellSize);
+      const gridY = Math.floor((point.y - map.gridOffsetY) / map.gridCellSize);
+      const existing = map.effectData.find((tile) => tile.gridX === gridX && tile.gridY === gridY);
+      const next: Gesture = {
+        kind: 'effect', mapId: map.id, removing: existing?.type === effectType, before: map.effectData, last: '',
+      };
+      gesture.current = next;
+      paintEffectAt(next, point);
+    } else if (isFogActive && fogToolMode) {
+      gesture.current = fogToolShape === 'rectangle'
+        ? { kind: 'fog-rect', mapId: activeMapId, mode: fogToolMode, start: point, end: point }
+        : { kind: 'fog-brush', mapId: activeMapId, mode: fogToolMode,
+            brushSize: getFogBrushPixelSize(fogBrushSize), points: [point] };
+      showPreview();
+    } else if (isDrawActive && drawingTool === 'eraser') {
+      gesture.current = { kind: 'erase' };
+      eraseAt(activeMapId, point);
+    } else if (isDrawActive && drawingTool) {
+      const region = createDrawingRegion(drawingTool as DrawingShape, point);
+      if (!region) return;
+      gesture.current = { kind: 'draw', mapId: activeMapId, region };
+      showPreview();
+    }
   }, [
-    fogToolMode,
-    fogToolShape,
-    isGM,
-    activeMap,
-    rectStart,
-    rectEnd,
-    isPainting,
-    currentFogStroke,
-    fogBrushSize,
-    updateFogData,
+    activeMapId, getMapPoint, toolHasPointer, hasTool, isPingMode, isMeasureMode, isEffectActive, isFogActive,
+    isDrawActive, sendPing, dismissMeasurement, finishGesture, beginMeasurement, measureShape, effectType,
+    paintEffectAt, fogToolMode, fogToolShape, fogBrushSize, showPreview, drawingTool, eraseAt, createDrawingRegion,
   ]);
+
+  const continueGesture = useCallback(() => {
+    if (brushRingRadius !== null) moveBrushRing();
+    const current = gesture.current;
+    const point = current && getMapPoint();
+    if (!current || !point) return;
+
+    if (current.kind === 'measure') moveMeasurement(point);
+    else if (current.kind === 'erase') {
+      if (activeMapId) eraseAt(activeMapId, point);
+    } else if (current.kind === 'effect') paintEffectAt(current, point);
+    else if (current.kind === 'fog-rect') {
+      current.end = point;
+      showPreview();
+    } else {
+      const points = current.kind === 'fog-brush' ? current.points : current.region.points;
+      const last = points[points.length - 1];
+      if (last.x === point.x && last.y === point.y) return;
+      if (current.kind === 'fog-brush' || current.region.shape === 'free') points.push(point);
+      else points[points.length - 1] = point;
+      showPreview();
+    }
+  }, [brushRingRadius, moveBrushRing, getMapPoint, moveMeasurement, activeMapId, eraseAt, paintEffectAt, showPreview]);
+
+  // ---- Touch: one finger does what the mouse does, two pinch and pan ----
+  const pinch = useRef<{ distance: number; center: Point } | null>(null);
+  const readPinch = (touches: TouchList) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const [a, b] = [touches[0], touches[1]];
+    return {
+      distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+      center: {
+        x: (a.clientX + b.clientX) / 2 - (rect?.left ?? 0),
+        y: (a.clientY + b.clientY) / 2 - (rect?.top ?? 0),
+      },
+    };
+  };
+
+  const handleTouchStart = (e: any) => {
+    const touches: TouchList | undefined = e?.evt?.touches;
+    if (touches && touches.length >= 2) {
+      if (isDragging()) return; // a second finger must not drop the token in hand
+      cancelGesture();
+      stageRef.current?.stopDrag?.();
+      pinch.current = readPinch(touches);
+      wasPinched.current = true;
+      setIsPinching(true);
+      return;
+    }
+    if (!toolHasPointer) return;
+    // Without this the browser repeats the touch as a mouse press.
+    e?.evt?.preventDefault?.();
+    beginGesture(e);
+  };
+
+  const handleTouchMove = (e: any) => {
+    const touches: TouchList | undefined = e?.evt?.touches;
+    if (pinch.current) {
+      if (!touches || touches.length < 2) return;
+      e.evt.preventDefault?.();
+      const next = readPinch(touches);
+      zoomAround(next.distance / pinch.current.distance, pinch.current.center, next.center);
+      pinch.current = next;
+      return;
+    }
+    if (!gesture.current) return;
+    e?.evt?.preventDefault?.();
+    continueGesture();
+  };
+
+  const handleTouchEnd = (e: any) => {
+    const remaining = e?.evt?.touches?.length ?? 0;
+    if (pinch.current) {
+      if (remaining < 2) {
+        pinch.current = null;
+        setIsPinching(false);
+      }
+      return;
+    }
+    hideBrushRing();
+    finishGesture();
+    // Konva reports the tap after this event; let it see that this was a pinch.
+    if (remaining === 0) setTimeout(() => { wasPinched.current = false; }, 0);
+  };
+
+  // ---- Keyboard ----
+  const nudgeStep = activeMap?.gridEnabled && activeMap.gridCellSize > 0 ? activeMap.gridCellSize : 50;
+  const keyHandler = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  keyHandler.current = (event) => {
+    if (isTypingTarget(event.target)) return;
+    if (event.key === 'Escape') {
+      if (gesture.current) cancelGesture();
+      else clearSelection();
+      return;
+    }
+    if (hasModifier(event)) return;
+    if (event.code === 'Space') {
+      // Space on a focused button presses that button.
+      if (event.target instanceof HTMLElement && event.target.closest('button, a, input, select, summary')) return;
+      event.preventDefault();
+      if (!event.repeat && !gesture.current) setIsSpaceHeld(true);
+      return;
+    }
+    const arrows: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    };
+    const direction = arrows[event.key];
+    if (direction) {
+      const step = event.shiftKey ? 5 : nudgeStep;
+      if (!(event.target instanceof HTMLInputElement) && nudge(direction[0] * step, direction[1] * step)) {
+        event.preventDefault();
+      }
+      return;
+    }
+    const { viewportScale: scale } = useMapStore.getState();
+    if (event.key === '+' || event.key === '=') zoomTo(scale * 1.25);
+    else if (event.key === '-' || event.key === '_') zoomTo(scale / 1.25);
+    else if (event.key === '0') handleFitToView();
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => keyHandler.current(event);
+    const onKeyUp = (event: KeyboardEvent) => { if (event.code === 'Space') setIsSpaceHeld(false); };
+    const onBlur = () => setIsSpaceHeld(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   // Zoom controls
   const handleZoomIn = () => zoomTo(viewportScale * 1.25);
@@ -1096,8 +808,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     requestAnimationFrame(() => fitMapToView());
   };
 
-
-
   const gridCellSize = activeMap?.gridCellSize ?? 0;
   const tokenSizeOverrideEnabled = activeMap?.tokenSizeOverrideEnabled ?? false;
   const mediumTokenSizePx = activeMap?.mediumTokenSizePx ?? null;
@@ -1106,44 +816,47 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
     if (selectedTokenType !== 'npc' || !selectedTokenId) return null;
     return currentMapNPCs.find((npc) => npc.id === selectedTokenId) ?? null;
   }, [currentMapNPCs, selectedTokenId, selectedTokenType]);
-  const canResizeNpc = Boolean(isGM || session?.allowPlayersMoveNpcs);
+  const canResizeNpc = isGM || allowPlayersMoveNpcs;
   const selectedNpcSizeIndex = selectedNpc
     ? TOKEN_SIZE_ORDER.indexOf(selectedNpc.size || 'medium')
     : -1;
 
-  const tokenItems: TokenProps[] = [
-    ...currentMapNPCs.filter(npc => npc.isVisible || isGM).map((npc): TokenProps => ({
-      id: npc.id, type: 'npc', name: npc.displayName || 'NPC', imageUrl: npc.tokenUrl,
-      x: npc.positionX, y: npc.positionY, size: npc.size || 'medium', gridCellSize,
-      tokenSizeOverrideEnabled, mediumTokenSizePx,
-      isSelected: selectedTokenKeys.includes(buildTokenKey('npc', npc.id)),
-      isDraggable: canMoveToken('npc', npc.id), isHidden: !npc.isVisible, isGM,
-      statusRingColor: npc.statusRingColor,
-      showResizeControls: isGM || session?.allowPlayersMoveNpcs,
-      onResize: direction => handleNPCResize(npc.id, direction),
-      onSelect: event => handleNPCSelect(npc.id, event),
-      onDragStart: () => { void handleTokenDragStart(npc.id, 'npc'); },
-      onDragEnd: (x, y) => handleTokenDragEnd(npc.id, 'npc', x, y),
-    })),
-    ...(activeMap?.showPlayerTokens ? placedCharacters.map((char): TokenProps => ({
-      id: char.id, type: 'character', name: char.name, imageUrl: char.tokenUrl,
-      x: char.positionX, y: char.positionY, size: char.size || 'medium', gridCellSize,
-      tokenSizeOverrideEnabled, mediumTokenSizePx,
-      isSelected: selectedTokenKeys.includes(buildTokenKey('character', char.id)),
-      isDraggable: canMoveToken('character', char.id), isHidden: false, isGM,
-      statusRingColor: char.statusRingColor, showResizeControls: isGM,
-      onResize: direction => handleCharacterResize(char.id, direction),
-      onSelect: event => handleCharacterSelect(char.id, event),
-      onDragStart: () => { void handleTokenDragStart(char.id, 'character'); },
-      onDragEnd: (x, y) => handleTokenDragEnd(char.id, 'character', x, y),
-    })) : []),
-  ];
+  // Memoized because zooming and panning render this component constantly
+  // while the tokens themselves have not changed.
+  const showPlayerTokens = Boolean(activeMap?.showPlayerTokens);
+  const tokenItems = useMemo((): TokenProps[] => {
+    const shared = (type: TokenType, id: string) => ({
+      id, type, gridCellSize, tokenSizeOverrideEnabled, mediumTokenSizePx, isGM,
+      isSelected: selectedTokenKeys.includes(tokenKey(type, id)),
+      isDraggable: canMoveToken(type, id),
+      onSelect: (event: any) => handleTokenSelect(type, id, event),
+      onDragStart: () => handleTokenDragStart(type, id),
+      onDragMove: moveDrag,
+      onDragEnd: (x: number, y: number) => handleTokenDragEnd(type, id, x, y),
+    });
+    return [
+      ...currentMapNPCs.filter((npc) => npc.isVisible || isGM).map((npc): TokenProps => ({
+        ...shared('npc', npc.id), name: npc.displayName || 'NPC', imageUrl: npc.tokenUrl,
+        x: npc.positionX, y: npc.positionY, size: npc.size || 'medium', isHidden: !npc.isVisible,
+        statusRingColor: npc.statusRingColor, conditions: npc.conditions,
+      })),
+      ...(showPlayerTokens ? placedCharacters.map((char): TokenProps => ({
+        ...shared('character', char.id), name: char.name, imageUrl: char.tokenUrl,
+        x: char.positionX, y: char.positionY, size: char.size || 'medium', isHidden: false,
+        statusRingColor: char.statusRingColor, conditions: char.conditions,
+      })) : []),
+    ];
+  }, [
+    currentMapNPCs, placedCharacters, showPlayerTokens, gridCellSize, tokenSizeOverrideEnabled, mediumTokenSizePx,
+    isGM, selectedTokenKeys, canMoveToken, handleTokenSelect, handleTokenDragStart, moveDrag, handleTokenDragEnd,
+  ]);
 
   return (
     <div
       ref={containerRef}
       className="w-full h-full bg-slate-950 overflow-hidden relative"
-      style={{ cursor: isPingMode || effectPaintMode || fogToolMode || (canDrawOnMap && drawingTool) ? 'crosshair' : 'default' }}
+      // The map handles its own touches; the browser must not scroll or zoom the page.
+      style={{ touchAction: 'none', cursor: isSpaceHeld ? 'grab' : hasTool ? 'crosshair' : 'default' }}
     >
       {isMeasureMode && <div className="absolute top-3 left-3 z-20 rounded-lg border border-slate-600 bg-slate-950/90 px-3 py-2 text-xs text-slate-200 shadow-lg">
         <label className="flex items-center gap-2">
@@ -1165,107 +878,31 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
             scaleY={viewportScale}
             x={viewportX}
             y={viewportY}
-            draggable={!isPingMode && !isMeasureMode && !effectPaintMode && !fogToolMode && !(canDrawOnMap && drawingTool)}
+            draggable={!toolHasPointer && !isPinching}
             onWheel={handleWheel}
             onDragEnd={handleDragEnd}
-            onClick={handleStageClick}
-            onTouchStart={(event) => {
-              if (!isMeasureMode) return;
-              event.evt.preventDefault();
-              const pointer = stageRef.current?.getPointerPosition();
-              if (pointer) beginMeasurement(clampToMapBounds(screenToMap(pointer.x, pointer.y)), measureShape);
-            }}
-            onTouchMove={(event) => {
-              if (!isMeasureMode || !isMeasuring) return;
-              event.evt.preventDefault();
-              const pointer = stageRef.current?.getPointerPosition();
-              if (pointer) moveMeasurement(clampToMapBounds(screenToMap(pointer.x, pointer.y)));
-            }}
-            onTouchEnd={() => { if (isMeasureMode) releaseMeasurement(); }}
-            onMouseDown={(e) => {
-              if (isPingMode) {
-                const stage = stageRef.current;
-                if (stage && activeMap) {
-                  const pointer = stage.getPointerPosition();
-                  const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-                  const pingId = `ping_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-                  const ping = {
-                    id: pingId,
-                    mapId: activeMap.id,
-                    x: mapPos.x,
-                    y: mapPos.y,
-                    createdAt: Date.now(),
-                    username: currentUser?.username,
-                  };
-                  addPing(ping);
-                  if (session?.id) {
-                    void broadcastMapPing({
-                      sessionId: session.id,
-                      mapId: activeMap.id,
-                      x: mapPos.x,
-                      y: mapPos.y,
-                      id: pingId,
-                      username: currentUser?.username,
-                    });
-                  }
-                }
-                return;
-              }
-              if (isMeasureMode) {
-                const stage = stageRef.current;
-                if (stage) {
-                  const pointer = stage.getPointerPosition();
-                  const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-                  beginMeasurement(mapPos, measureShape);
-                }
-                return;
-              }
-              dismissMeasurement();
-              if (effectPaintMode) handleEffectPaint(e);
-              else if (fogToolMode) handleFogMouseDown(e);
-              else if (canDrawOnMap && drawingTool) handleDrawingMouseDown(e);
-            }}
-            onMouseMove={(e) => {
-              if (brushRingRadius !== null) moveBrushRing();
-              if (isMeasureMode && isMeasuring) {
-                const stage = stageRef.current;
-                if (stage) {
-                  const pointer = stage.getPointerPosition();
-                  const mapPos = clampToMapBounds(screenToMap(pointer.x, pointer.y));
-                  moveMeasurement(mapPos);
-                }
-                return;
-              }
-              if (fogToolMode) handleFogMouseMove(e);
-              else if (canDrawOnMap && drawingTool) handleDrawingMouseMove(e);
-            }}
-            onMouseUp={(e) => {
-              if (isMeasureMode && isMeasuring) {
-                releaseMeasurement();
-                return;
-              }
-              if (fogToolMode) handleFogMouseUp(e);
-              else if (canDrawOnMap && drawingTool) handleDrawingMouseUp(e);
-            }}
-            onMouseLeave={(e) => {
+            onClick={handleBackgroundClick}
+            onTap={handleBackgroundClick}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onMouseDown={beginGesture}
+            onMouseMove={continueGesture}
+            onMouseUp={finishGesture}
+            onMouseLeave={() => {
               hideBrushRing();
-              if (fogToolMode) handleFogMouseUp(e);
-              else if (canDrawOnMap && drawingTool) handleDrawingMouseUp(e);
+              finishGesture();
             }}
           >
-            {/* Map image layer */}
-            <Layer key={`map-surface-${activeMap.id}`}>
+            {/* The map and its grid: takes no clicks, so the stage is the background */}
+            <Layer key={`map-surface-${activeMap.id}`} listening={false}>
               <KonvaImage
                 image={mapImage}
                 width={activeMap.width}
                 height={activeMap.height}
                 name="background"
               />
-            </Layer>
-
-            {/* Grid overlay */}
-            {activeMap.gridEnabled && (
-              <Layer>
+              {activeMap.gridEnabled && (
                 <GridOverlay
                   width={activeMap.width}
                   height={activeMap.height}
@@ -1274,43 +911,44 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
                   offsetY={activeMap.gridOffsetY}
                   color={activeMap.gridColor}
                 />
-              </Layer>
-            )}
+              )}
+            </Layer>
 
             {/* Drawing layer */}
-            <Layer listening={false} hitGraphEnabled={false}>
+            <Layer listening={false}>
               <DrawingLayer
                 drawings={drawingData}
                 isGM={isGM}
-                currentDrawing={isDrawing ? currentDrawing : null}
+                currentDrawing={drawingPreview}
               />
             </Layer>
 
             {activeMap.effectsEnabled && activeMap.gridEnabled && (
-              <Layer listening={false} hitGraphEnabled={false}>
-                <MapEffectsLayer map={activeMap} pulse={effectPulse} />
-              </Layer>
+              <MapEffectsLayer
+                tiles={activeMap.effectData}
+                cellSize={gridCellSize}
+                offsetX={activeMap.gridOffsetX}
+                offsetY={activeMap.gridOffsetY}
+              />
             )}
 
             <TokenLayer key={activeMap.id} tokens={tokenItems} nameOpacity={session?.tokenOpacity}
-              interactionEnabled={
-                !isMeasureMode && !isPingMode && !effectPaintMode && !fogToolMode && !(canDrawOnMap && drawingTool)
-              } />
+              interactionEnabled={!toolHasPointer && !isSpaceHeld} />
 
             {/* Fog of war layer */}
             {activeMap.fogEnabled && (
-              <Layer listening={false} hitGraphEnabled={false}>
+              <Layer listening={false}>
                 <FogLayer
                   width={activeMap.width}
                   height={activeMap.height}
                   fogData={activeMap.fogData}
                   defaultState={activeMap.fogDefaultState}
                   isGM={isGM}
-                  currentStroke={isPainting ? currentFogStroke : []}
+                  currentStroke={fogPreview?.points ?? NO_POINTS}
                   currentBrushSize={getFogBrushPixelSize(fogBrushSize)}
                   currentMode={fogToolMode}
-                  rectStart={rectStart}
-                  rectEnd={rectEnd}
+                  rectStart={fogPreview?.start}
+                  rectEnd={fogPreview?.end}
                   fogToolShape={fogToolShape}
                 />
               </Layer>
@@ -1350,19 +988,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
               <p className="text-slate-400 text-lg mb-2">No map loaded</p>
               {isGM ? (
                 <p className="text-slate-500 text-sm">
-                  Upload a map from the GM panel to get started
+                  Open Maps in the toolbar on the left to add one
                 </p>
               ) : (
                 <p className="text-slate-500 text-sm">
-                  Waiting for GM to load a map...
+                  Waiting for the GM to put one on the table…
                 </p>
               )}
             </div>
           </div>
         )}
 
+      {activeMap && mapImageStatus === 'failed' && (
+        <div role="alert" className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-rose-500/40 bg-slate-950/90 px-5 py-4 text-center text-sm text-slate-200 shadow-2xl">
+          The image for “{activeMap.name}” did not load.
+          <p className="mt-1 text-xs text-slate-400">Reload the page to try again. Tokens and fog are safe.</p>
+        </div>
+      )}
+
       {/* Fog tool indicator */}
-      {fogToolMode && (
+      {isFogActive && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-sm rounded-lg px-4 py-2 border border-slate-600">
           <span className="text-slate-100">
             Fog Tool: <span className="font-semibold capitalize">{fogToolMode}</span>
@@ -1372,8 +1017,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
         </div>
       )}
 
-      {effectPaintMode && (
-        <div className="absolute bottom-4 left-4 bg-slate-900/90 text-white px-3 py-1 rounded-lg text-sm">
+      {isEffectActive && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/50 px-4 py-1.5 backdrop-blur-2xl shadow-2xl text-slate-100 text-xs font-semibold">
           Effect Paint: <span className="font-semibold capitalize">{effectType}</span>
         </div>
       )}
@@ -1446,7 +1091,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
                   const nextIndex = parseInt(e.target.value, 10);
                   const nextSize = TOKEN_SIZE_ORDER[nextIndex];
                   if (nextSize) {
-                    void updateNPCInstanceDetails(selectedNpc.id, { size: nextSize });
+                    void updateNPCInstanceDetails(selectedNpc.id, { size: nextSize }).then((result) => {
+                      if (!result.success) showToast(result.error || 'Unable to resize token', 'error');
+                    });
                   }
                 }}
                 className="w-40 h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-tempest-400"
@@ -1459,8 +1106,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
         </div>
       )}
 
-      {/* Floating Token Popover */}
-      <TokenPopover />
+      {/* Out of the way while a token is in hand: it would stay at the old spot */}
+      {!isTokenHeld && <TokenPopover />}
     </div>
   );
 };

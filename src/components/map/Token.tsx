@@ -33,8 +33,7 @@ export interface TokenProps {
   onDragStart?: () => void;
   onDragMove?: (x: number, y: number) => void;
   onDragEnd: (x: number, y: number) => void | Promise<void>;
-  showResizeControls?: boolean;
-  onResize?: (direction: 'increase' | 'decrease') => void;
+  conditions?: string[];
   /** False while a map tool (fog, drawing, effects) owns the pointer. */
   interactive?: boolean;
 }

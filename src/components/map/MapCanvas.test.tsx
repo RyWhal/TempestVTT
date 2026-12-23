@@ -34,7 +34,7 @@ vi.mock('../../hooks/useNPCs', () => ({ useNPCs: () => ({ currentMapNPCs: mocks.
 vi.mock('./TokenLayer', () => ({ TokenLayer: ({ tokens, nameOpacity, interactionEnabled }: { tokens: TokenProps[]; nameOpacity?: number; interactionEnabled?: boolean }) => {
   mocks.tokens = tokens; mocks.opacity = nameOpacity; mocks.interaction = interactionEnabled; return null;
 } }));
-vi.mock('../../hooks/useMap', () => ({ useMap: () => ({ eraseDrawingRegions: mocks.erase, updateDrawingData: mocks.update, updateFogData: mocks.fog }) }));
+vi.mock('../../hooks/useMap', () => ({ useMap: () => ({ eraseDrawingRegions: mocks.erase, addDrawing: mocks.update, updateFogData: mocks.fog }) }));
 vi.mock('../shared/Toast', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 
 const drawing = (id: string, x: number): DrawingRegion => ({ id, shape: 'free', type: 'draw', color: '#000000', strokeWidth: 2, points: [{ x, y: 20 }, { x: x + 10, y: 20 }], visibility: 'public', createdBy: 'GM' } as unknown as DrawingRegion);

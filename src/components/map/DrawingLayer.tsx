@@ -107,21 +107,26 @@ const renderDrawing = (drawing: DrawingRegion) => {
   );
 };
 
-export const DrawingLayer: React.FC<DrawingLayerProps> = ({
+/** Saved drawings never change once made, so each renders once. */
+const SavedDrawing = React.memo(function SavedDrawing({ drawing }: { drawing: DrawingRegion }) {
+  return <Group opacity={getOpacityForRole(drawing.authorRole)}>{renderDrawing(drawing)}</Group>;
+});
+
+export const DrawingLayer = React.memo(function DrawingLayer({
   drawings,
   isGM,
   currentDrawing,
-}) => {
+}: DrawingLayerProps) {
   const visibleDrawings = drawings.filter(
-    (drawing) => isGM || drawing.authorRole === 'gm' || drawing.authorRole === 'player'
+    (drawing) =>
+      drawing.points.length > 0 &&
+      (isGM || drawing.authorRole === 'gm' || drawing.authorRole === 'player')
   );
 
   return (
     <Group listening={false} globalCompositeOperation="source-over">
       {visibleDrawings.map((drawing) => (
-        <Group key={drawing.id} opacity={getOpacityForRole(drawing.authorRole)}>
-          {renderDrawing(drawing)}
-        </Group>
+        <SavedDrawing key={drawing.id} drawing={drawing} />
       ))}
       {currentDrawing && (
         <Group opacity={getOpacityForRole(currentDrawing.authorRole)}>
@@ -130,4 +135,4 @@ export const DrawingLayer: React.FC<DrawingLayerProps> = ({
       )}
     </Group>
   );
-};
+});

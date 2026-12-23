@@ -303,7 +303,7 @@ describe('useSession.createSession', () => {
         };
       }
 
-      if (table === 'characters' || table === 'session_players') {
+      if (table === 'characters' || table === 'session_players' || table === 'character_map_placements') {
         return {
           select: vi.fn().mockReturnValue({
             eq: vi.fn().mockResolvedValue({ data: [], error: null }),
@@ -387,7 +387,7 @@ describe('useSession.createSession', () => {
         };
       }
 
-      if (table === 'characters' || table === 'session_players') {
+      if (table === 'characters' || table === 'session_players' || table === 'character_map_placements') {
         return {
           select: vi.fn().mockReturnValue({
             eq: vi.fn().mockResolvedValue({ data: [], error: null }),

@@ -5,8 +5,9 @@ import { useMapStore } from '../stores/mapStore';
 import { useInitiativeStore } from '../stores/initiativeStore';
 import { dbCharacterToCharacter, type DbCharacter, type Character, type InventoryItem } from '../types';
 import { nanoid } from 'nanoid';
-import { applyCharacterPlacement } from '../lib/characterPlacement';
-import { enqueueWrite } from '../lib/writeQueue';
+import { applyCharacterPlacement, currentCharacterPlacement } from '../lib/characterPlacement';
+import { changedBack, saveLatest, writeKeys } from '../lib/writeQueue';
+import { broadcastRecordsDeleted, broadcastTokenMove } from '../lib/tokenBroadcast';
 import { useShallow } from 'zustand/react/shallow';
 import { getOwnedStoragePath } from '../lib/storagePaths';
 
@@ -90,6 +91,14 @@ export const useCharacters = () => {
       characterId: string,
       updates: Partial<Pick<Character, 'name' | 'notes' | 'size' | 'statusRingColor'>>
     ): Promise<{ success: boolean; error?: string }> => {
+      // Show it at once; put back only what this edit changed if saving fails.
+      const before = characters.find((c) => c.id === characterId);
+      const revert = () => {
+        const now = useMapStore.getState().characters.find((c) => c.id === characterId);
+        if (before && now) updateCharacter(characterId, changedBack(before, now, updates));
+      };
+      updateCharacter(characterId, updates);
+
       try {
         const dbUpdates: Record<string, unknown> = {};
         if (updates.name !== undefined) dbUpdates.name = updates.name;
@@ -105,6 +114,7 @@ export const useCharacters = () => {
           .eq('id', characterId);
 
         if (error) {
+          revert();
           return { success: false, error: error.message };
         }
 
@@ -130,21 +140,20 @@ export const useCharacters = () => {
           }
         }
 
-        updateCharacter(characterId, updates);
-
         if (initiativeErrorMessage) {
           return { success: false, error: initiativeErrorMessage };
         }
 
         return { success: true };
       } catch (error) {
+        revert();
         return {
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error',
         };
       }
     },
-    [renameInitiativeSource, updateCharacter]
+    [characters, renameInitiativeSource, updateCharacter]
   );
 
   /**
@@ -287,25 +296,40 @@ export const useCharacters = () => {
         return { success: false, error: 'Select a map first' };
       }
 
-      return enqueueWrite(`placement:${mapId}:${characterId}`, async () => {
-        try {
-          const row = {
-            session_id: session.id, map_id: mapId, character_id: characterId,
-            position_x: x, position_y: y, is_placed: isPlaced,
-          };
-          const { error } = await supabase.from('character_map_placements')
+      const placement = {
+        session_id: session.id, map_id: mapId, character_id: characterId,
+        position_x: x, position_y: y, is_placed: isPlaced,
+      };
+      const announcePosition = (row: typeof placement) =>
+        void broadcastTokenMove({
+          sessionId: session.id, tokenId: characterId, tokenType: 'character',
+          mapId, x: row.position_x, y: row.position_y,
+        });
+      const previous = currentCharacterPlacement(session.id, mapId, characterId);
+
+      const result = await saveLatest(writeKeys.placement(mapId, characterId), {
+        current: previous,
+        next: placement,
+        apply: (row) => {
+          // A slow save can finish after this player has left the table.
+          if (useSessionStore.getState().session?.id === session.id) applyCharacterPlacement(row);
+        },
+        persist: async (row) => {
+          const { error } = await supabase
+            .from('character_map_placements')
             .upsert(row, { onConflict: 'map_id,character_id' });
-          if (error) {
-            return { success: false, error: error.message };
-          }
-          if (useSessionStore.getState().session?.id === session.id) {
-            applyCharacterPlacement(row);
-          }
-          return { success: true };
-        } catch (error) {
-          return { success: false, error: error instanceof Error ? error.message : 'Unable to save placement' };
-        }
+          return error?.message ?? null;
+        },
       });
+
+      if (result.success) {
+        if (isPlaced) announcePosition(placement);
+      } else {
+        // Others may have watched the drag live; show them it went back.
+        const actual = currentCharacterPlacement(session.id, mapId, characterId);
+        if (actual.is_placed) announcePosition(actual);
+      }
+      return result;
     },
     [session, activeMap?.id]
   );
@@ -374,6 +398,9 @@ export const useCharacters = () => {
         }
 
         removeCharacter(characterId);
+        void broadcastRecordsDeleted({
+          sessionId: character.sessionId, kind: 'character', ids: [characterId],
+        });
         return { success: true };
       } catch (error) {
         return {

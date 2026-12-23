@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Line, Group } from 'react-konva';
+import { memo } from 'react';
+import { Shape } from 'react-konva';
 
 interface GridOverlayProps {
   width: number;
@@ -10,49 +10,40 @@ interface GridOverlayProps {
   color: string;
 }
 
-export const GridOverlay: React.FC<GridOverlayProps> = ({
-  width,
-  height,
-  cellSize,
-  offsetX,
-  offsetY,
-  color,
-}) => {
-  const lines = useMemo(() => {
-    const result: JSX.Element[] = [];
+/** Below this the grid is a solid tint, and at zero the line loop never ends. */
+export const MIN_GRID_CELL_SIZE = 4;
 
-    // Calculate start positions accounting for offset
-    const startX = offsetX % cellSize;
-    const startY = offsetY % cellSize;
-
-    // Vertical lines
-    for (let x = startX; x <= width; x += cellSize) {
-      result.push(
-        <Line
-          key={`v-${x}`}
-          points={[x, 0, x, height]}
-          stroke={color}
-          strokeWidth={1}
-          listening={false}
-        />
-      );
-    }
-
-    // Horizontal lines
-    for (let y = startY; y <= height; y += cellSize) {
-      result.push(
-        <Line
-          key={`h-${y}`}
-          points={[0, y, width, y]}
-          stroke={color}
-          strokeWidth={1}
-          listening={false}
-        />
-      );
-    }
-
-    return result;
-  }, [width, height, cellSize, offsetX, offsetY, color]);
-
-  return <Group listening={false}>{lines}</Group>;
+/** Line positions across `length`, starting at the first one inside the map. */
+export const gridLinePositions = (length: number, cellSize: number, offset: number): number[] => {
+  if (!Number.isFinite(cellSize) || cellSize < MIN_GRID_CELL_SIZE) return [];
+  const start = ((offset % cellSize) + cellSize) % cellSize;
+  const positions: number[] = [];
+  for (let position = start; position <= length; position += cellSize) positions.push(position);
+  return positions;
 };
+
+/** The whole grid is one canvas shape: a node per line made zooming a big map slow. */
+export const GridOverlay = memo(function GridOverlay({
+  width, height, cellSize, offsetX, offsetY, color,
+}: GridOverlayProps) {
+  return (
+    <Shape
+      stroke={color}
+      strokeWidth={1}
+      listening={false}
+      perfectDrawEnabled={false}
+      sceneFunc={(context, shape) => {
+        context.beginPath();
+        for (const x of gridLinePositions(width, cellSize, offsetX)) {
+          context.moveTo(x, 0);
+          context.lineTo(x, height);
+        }
+        for (const y of gridLinePositions(height, cellSize, offsetY)) {
+          context.moveTo(0, y);
+          context.lineTo(width, y);
+        }
+        context.strokeShape(shape);
+      }}
+    />
+  );
+});

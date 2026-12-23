@@ -102,68 +102,6 @@ const ensureTokenBroadcastReady = async (sessionId: string) => {
   }
 };
 
-export const broadcastTokenMove = async (payload: TokenMovePayload) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'token_move',
-    payload,
-  });
-};
-
-export const broadcastTokenLock = async (payload: TokenLockPayload) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'token_lock',
-    payload,
-  });
-};
-
-export const broadcastTokenUnlock = async (payload: TokenLockPayload) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'token_unlock',
-    payload,
-  });
-};
-
-export const broadcastChatMessage = async (payload: ChatMessagePayload) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'chat_message',
-    payload,
-  });
-};
-
-export const broadcastDiceRoll = async (payload: DiceRollPayload) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'dice_roll',
-    payload,
-  });
-};
-
-export const broadcastDiceRollHistoryCleared = async (
-  payload: DiceRollHistoryClearedPayload
-) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'dice_rolls_cleared',
-    payload,
-  });
-};
-
 export type MapPingPayload = {
   sessionId: string;
   mapId: string;
@@ -173,22 +111,62 @@ export type MapPingPayload = {
   username?: string;
 };
 
-export const broadcastActiveMap = async (payload: ActiveMapPayload) => {
-  await ensureTokenBroadcastReady(payload.sessionId);
-  const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'active_map',
-    payload,
-  });
+/** Where tokens are while someone is still holding them. Never saved. */
+export type TokenDragPayload = {
+  sessionId: string;
+  mapId: string;
+  username: string;
+  tokens: Array<{ tokenId: string; tokenType: 'character' | 'npc'; x: number; y: number }>;
 };
 
-export const broadcastMapPing = async (payload: MapPingPayload) => {
+export type TokenConditionsPayload = {
+  sessionId: string;
+  tokenId: string;
+  tokenType: 'character' | 'npc';
+  conditions: string[];
+};
+
+/**
+ * Something was deleted. Postgres change events cannot carry this: a DELETE is
+ * matched against the subscription filter using only the primary key, so a
+ * subscription filtered on session_id never hears about it.
+ */
+export type RecordsDeletedPayload = {
+  sessionId: string;
+  kind: 'map' | 'character' | 'npc_instance' | 'npc_template' | 'player' | 'initiative_entry';
+  ids: string[];
+};
+
+const send = async (event: string, payload: { sessionId: string }) => {
   await ensureTokenBroadcastReady(payload.sessionId);
   const channel = getTokenBroadcastChannel(payload.sessionId);
-  await channel.send({
-    type: 'broadcast',
-    event: 'map_ping',
-    payload,
-  });
+  await channel.send({ type: 'broadcast', event, payload });
 };
+
+/**
+ * Tell the table about something that is already saved. The database is the
+ * record and its own change event follows, so a dropped broadcast must never
+ * turn a successful save into a reported failure.
+ */
+const announce = async (event: string, payload: { sessionId: string }) => {
+  try {
+    await send(event, payload);
+  } catch (error) {
+    console.warn(`Could not announce ${event}:`, error);
+  }
+};
+
+export const broadcastTokenMove = (payload: TokenMovePayload) => announce('token_move', payload);
+export const broadcastTokenDrag = (payload: TokenDragPayload) => announce('token_drag', payload);
+export const broadcastTokenConditions = (payload: TokenConditionsPayload) =>
+  announce('token_conditions', payload);
+export const broadcastRecordsDeleted = (payload: RecordsDeletedPayload) =>
+  announce('records_deleted', payload);
+export const broadcastActiveMap = (payload: ActiveMapPayload) => announce('active_map', payload);
+export const broadcastTokenLock = (payload: TokenLockPayload) => send('token_lock', payload);
+export const broadcastTokenUnlock = (payload: TokenLockPayload) => send('token_unlock', payload);
+export const broadcastChatMessage = (payload: ChatMessagePayload) => send('chat_message', payload);
+export const broadcastDiceRoll = (payload: DiceRollPayload) => send('dice_roll', payload);
+export const broadcastDiceRollHistoryCleared = (payload: DiceRollHistoryClearedPayload) =>
+  send('dice_rolls_cleared', payload);
+export const broadcastMapPing = (payload: MapPingPayload) => send('map_ping', payload);

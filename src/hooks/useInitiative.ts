@@ -4,6 +4,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useMapStore } from '../stores/mapStore';
 import { useInitiativeStore } from '../stores/initiativeStore';
 import type { InitiativePhase, InitiativeVisibility } from '../types';
+import { broadcastRecordsDeleted } from '../lib/tokenBroadcast';
 
 interface RollSource {
   sourceType: 'player' | 'npc';
@@ -277,6 +278,9 @@ export const useInitiative = () => {
         if (error) return { success: false, error: error.message };
         return { success: true };
       } else {
+        // Putting a hidden NPC in the order must not announce it to the players.
+        const isHiddenNpc = source.sourceType === 'npc' &&
+          useMapStore.getState().npcInstances.some((npc) => npc.id === source.sourceId && !npc.isVisible);
         const { error } = await supabase.from('initiative_entries').insert({
           session_id: session.id,
           source_type: source.sourceType,
@@ -287,7 +291,7 @@ export const useInitiative = () => {
           roll_value: 0,
           total: 0,
           phase,
-          visibility: currentUser.isGm ? visibility ?? 'public' : 'public',
+          visibility: currentUser.isGm ? visibility ?? (isHiddenNpc ? 'gm_only' : 'public') : 'public',
         });
 
         if (error) return { success: false, error: error.message };
@@ -324,11 +328,12 @@ export const useInitiative = () => {
 
   const clearTracker = useCallback(async () => {
     if (!session || !currentUser?.isGm) return { success: false, error: 'GM only' };
+    const cleared = useInitiativeStore.getState().entries.map((entry) => entry.id);
     const { error } = await supabase.from('initiative_entries').delete().eq('session_id', session.id);
     if (error) return { success: false, error: error.message };
 
-    // Keep UI in sync even if realtime delivery lags or is unavailable.
     setEntries([]);
+    void broadcastRecordsDeleted({ sessionId: session.id, kind: 'initiative_entry', ids: cleared });
     return { success: true };
   }, [session, currentUser?.isGm, setEntries]);
 
@@ -337,9 +342,13 @@ export const useInitiative = () => {
       if (!currentUser?.isGm) return { success: false, error: 'GM only' };
       const { error } = await supabase.from('initiative_entries').delete().eq('id', id);
       if (error) return { success: false, error: error.message };
+      useInitiativeStore.getState().removeEntry(id);
+      if (session) {
+        void broadcastRecordsDeleted({ sessionId: session.id, kind: 'initiative_entry', ids: [id] });
+      }
       return { success: true };
     },
-    [currentUser?.isGm]
+    [session, currentUser?.isGm]
   );
 
   const currentMapNpcs = useMemo(() => {

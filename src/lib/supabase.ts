@@ -41,7 +41,9 @@ export const uploadFile = async (
   file: File
 ): Promise<{ url: string } | { error: string }> => {
   const { error } = await supabase.storage.from(bucket).upload(path, file, {
-    cacheControl: '3600',
+    // Every upload gets its own random path and is never edited in place, so
+    // browsers can keep maps (up to 25 MB) instead of refetching them hourly.
+    cacheControl: '31536000',
     upsert: true,
   });
 
