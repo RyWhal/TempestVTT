@@ -44,3 +44,19 @@ export function formatNPCHp(hp: number, maxHp: number, notesStr: string = ''): s
     notes: notesStr,
   });
 }
+
+/** HP someone has actually set, or null for a token nobody tracks HP on. */
+export function trackedHp(notes?: string | null): { hp: number; maxHp: number } | null {
+  if (!notes?.startsWith('{')) return null;
+  const parsed = parseNPCHp(notes);
+  // Notes that are not our HP envelope come back whole.
+  return parsed.notes === notes ? null : { hp: parsed.hp, maxHp: parsed.maxHp };
+}
+
+/** Read what was typed in an HP box: "12" sets it, "-7" and "+5" change it. */
+export function readHpEntry(entry: string, current: number): number | null {
+  const text = entry.trim();
+  if (!/^[+-]?\d{1,6}$/.test(text)) return null;
+  const number = Number(text);
+  return Math.max(0, /^[+-]/.test(text) ? current + number : number);
+}

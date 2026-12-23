@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Group, Circle, Text, Image as KonvaImage, Ring } from 'react-konva';
+import { Group, Circle, Text, Image as KonvaImage, Rect, Ring } from 'react-konva';
 import useImage from 'use-image';
 import { getTokenPixelSize } from '../../lib/tokenSizing';
 import type { TokenSize } from '../../types';
 import { shouldReduceMotion } from '../../stores/motionStore';
 import { useGlidePosition } from './useGlidePosition';
+import { conditionGlyph } from '../../lib/conditions';
 
 const LIFT_SCALE = 1.07;
 
@@ -34,6 +35,8 @@ export interface TokenProps {
   onDragMove?: (x: number, y: number) => void;
   onDragEnd: (x: number, y: number) => void | Promise<void>;
   conditions?: string[];
+  /** Set only for viewers allowed to see it: the GM, and players on their own PC. */
+  hp?: { hp: number; maxHp: number } | null;
   /** False while a map tool (fog, drawing, effects) owns the pointer. */
   interactive?: boolean;
 }
@@ -58,6 +61,45 @@ const getColorForName = (name: string): string => {
   return TOKEN_COLORS[Math.abs(hash) % TOKEN_COLORS.length];
 };
 
+const MAX_BADGES = 4;
+
+/** Conditions as small badges along the token's upper edge. */
+const ConditionBadges: React.FC<{ conditions: string[]; radius: number }> = ({ conditions, radius }) => {
+  const badge = Math.max(8, radius * 0.32);
+  const labels = conditions.length > MAX_BADGES
+    ? [...conditions.slice(0, MAX_BADGES - 1).map(conditionGlyph), `+${conditions.length - MAX_BADGES + 1}`]
+    : conditions.map(conditionGlyph);
+  const spacing = (badge * 2.1) / radius;
+  return (
+    <>
+      {labels.map((label, index) => {
+        const angle = -Math.PI / 2 + (index - (labels.length - 1) / 2) * spacing;
+        return (
+          <Group key={index} x={radius + Math.cos(angle) * radius} y={radius + Math.sin(angle) * radius}>
+            <Circle radius={badge} fill="#0f172a" stroke="#f59e0b" strokeWidth={1.5} />
+            <Text x={-badge} y={-badge} width={badge * 2} height={badge * 2} text={label}
+              fontSize={badge * 1.15} fill="#fde68a" align="center" verticalAlign="middle" />
+          </Group>
+        );
+      })}
+    </>
+  );
+};
+
+/** A bar across the foot of the token, shown once it has lost any HP. */
+const HpBar: React.FC<{ hp: number; maxHp: number; radius: number }> = ({ hp, maxHp, radius }) => {
+  const share = Math.max(0, Math.min(1, hp / maxHp));
+  const width = radius * 1.6;
+  const height = Math.max(5, radius * 0.16);
+  const color = share > 0.5 ? '#22c55e' : share > 0.25 ? '#f59e0b' : '#ef4444';
+  return (
+    <Group x={radius - width / 2} y={radius * 2 - height * 1.4}>
+      <Rect width={width} height={height} cornerRadius={height / 2} fill="#0f172a" stroke="#0f172a" strokeWidth={2} />
+      <Rect width={width * share} height={height} cornerRadius={height / 2} fill={color} />
+    </Group>
+  );
+};
+
 export const Token: React.FC<TokenProps> = ({
   id,
   type,
@@ -75,6 +117,8 @@ export const Token: React.FC<TokenProps> = ({
   isGM,
   onSelect,
   statusRingColor,
+  conditions,
+  hp,
   isSpotlighted,
   onDragStart,
   onDragMove,
@@ -311,6 +355,8 @@ export const Token: React.FC<TokenProps> = ({
           />
         )}
 
+        {hp && hp.hp < hp.maxHp && <HpBar hp={hp.hp} maxHp={hp.maxHp} radius={radius} />}
+        {conditions && conditions.length > 0 && <ConditionBadges conditions={conditions} radius={radius} />}
       </Group>
       {/* The sole interactive shape: no labels, image corners, or decorative rings. */}
       <Circle name="token-hit-area" x={radius} y={radius} radius={radius}

@@ -11,6 +11,7 @@ import { useMap } from '../../hooks/useMap';
 import { broadcastMapPing } from '../../lib/tokenBroadcast';
 import { fogStrokeTolerance, PEN_STROKE_TOLERANCE, simplifyStroke } from '../../lib/strokes';
 import { hasModifier, isTypingTarget } from '../../lib/keyboard';
+import { trackedHp } from '../../lib/npcHp';
 import { TokenLayer } from './TokenLayer';
 import type { TokenProps } from './Token';
 import { TokenPopover } from './TokenPopover';
@@ -812,6 +813,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const tokenSizeOverrideEnabled = activeMap?.tokenSizeOverrideEnabled ?? false;
   const mediumTokenSizePx = activeMap?.mediumTokenSizePx ?? null;
   const zoomPercent = Math.round(viewportScale * 100);
+  // In quarter steps, so zooming re-renders the labels only now and then.
+  const labelScale = Math.min(3, Math.max(1, Math.round(4 / viewportScale) / 4));
   const selectedNpc = useMemo(() => {
     if (selectedTokenType !== 'npc' || !selectedTokenId) return null;
     return currentMapNPCs.find((npc) => npc.id === selectedTokenId) ?? null;
@@ -838,17 +841,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
       ...currentMapNPCs.filter((npc) => npc.isVisible || isGM).map((npc): TokenProps => ({
         ...shared('npc', npc.id), name: npc.displayName || 'NPC', imageUrl: npc.tokenUrl,
         x: npc.positionX, y: npc.positionY, size: npc.size || 'medium', isHidden: !npc.isVisible,
-        statusRingColor: npc.statusRingColor, conditions: npc.conditions,
+        statusRingColor: npc.statusRingColor, conditions: npc.conditions, hp: isGM ? trackedHp(npc.notes) : null,
       })),
       ...(showPlayerTokens ? placedCharacters.map((char): TokenProps => ({
         ...shared('character', char.id), name: char.name, imageUrl: char.tokenUrl,
         x: char.positionX, y: char.positionY, size: char.size || 'medium', isHidden: false,
         statusRingColor: char.statusRingColor, conditions: char.conditions,
+        hp: isGM || char.claimedByUsername === username ? trackedHp(char.notes) : null,
       })) : []),
     ];
   }, [
     currentMapNPCs, placedCharacters, showPlayerTokens, gridCellSize, tokenSizeOverrideEnabled, mediumTokenSizePx,
-    isGM, selectedTokenKeys, canMoveToken, handleTokenSelect, handleTokenDragStart, moveDrag, handleTokenDragEnd,
+    isGM, username, selectedTokenKeys, canMoveToken, handleTokenSelect, handleTokenDragStart, moveDrag, handleTokenDragEnd,
   ]);
 
   return (
@@ -933,7 +937,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
             )}
 
             <TokenLayer key={activeMap.id} tokens={tokenItems} nameOpacity={session?.tokenOpacity}
-              interactionEnabled={!toolHasPointer && !isSpaceHeld} />
+              interactionEnabled={!toolHasPointer && !isSpaceHeld} labelScale={labelScale} />
 
             {/* Fog of war layer */}
             {activeMap.fogEnabled && (

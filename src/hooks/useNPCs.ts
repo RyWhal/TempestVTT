@@ -14,6 +14,8 @@ import {
 } from '../types';
 import { parseNPCHp, formatNPCHp } from '../lib/npcHp';
 import { nanoid } from 'nanoid';
+import { getTokenPixelSize } from '../lib/tokenSizing';
+import { findOpenSpot, nextTokenName } from '../lib/tokenSpawn';
 import { broadcastRecordsDeleted, broadcastTokenMove } from '../lib/tokenBroadcast';
 import { changedBack, saveLatest, writeKeys } from '../lib/writeQueue';
 import { useShallow } from 'zustand/react/shallow';
@@ -216,12 +218,9 @@ export const useNPCs = () => {
       }
 
       try {
-        // Count existing instances of this template to auto-name
-        const existingCount = npcInstances.filter(
-          (i) => i.templateId === templateId && i.mapId === activeMap.id
-        ).length;
-
-        const displayName = customName || `${template.name}-${existingCount + 1}`;
+        const onThisMap = useMapStore.getState().npcInstances.filter((i) => i.mapId === activeMap.id);
+        const displayName = customName ||
+          nextTokenName(template.name, onThisMap.map((i) => i.displayName ?? ''));
 
         const hpState = parseNPCHp(template.notes, 30);
         const instanceNotes = formatNPCHp(hpState.hp, hpState.maxHp, hpState.notes);
@@ -258,7 +257,56 @@ export const useNPCs = () => {
         };
       }
     },
-    [session, activeMap, npcTemplates, npcInstances, addNPCInstance]
+    [session, activeMap, npcTemplates, addNPCInstance]
+  );
+
+  /** Put another of the same NPC beside it: same look, size and maximum HP. */
+  const duplicateNPC = useCallback(
+    async (instanceId: string): Promise<{ success: boolean; instance?: NPCInstance; error?: string }> => {
+      const { npcInstances: all, maps } = useMapStore.getState();
+      const original = all.find((i) => i.id === instanceId);
+      const map = maps.find((m) => m.id === original?.mapId);
+      if (!session || !original || !map) return { success: false, error: 'NPC not found' };
+
+      const onThisMap = all.filter((i) => i.mapId === original.mapId);
+      const spot = findOpenSpot(
+        { x: original.positionX, y: original.positionY },
+        onThisMap.map((i) => ({ x: i.positionX, y: i.positionY })),
+        getTokenPixelSize({
+          gridCellSize: map.gridCellSize, tokenSizeOverrideEnabled: map.tokenSizeOverrideEnabled,
+          mediumTokenSizePx: map.mediumTokenSizePx, size: original.size || 'medium',
+        }),
+        map
+      );
+      const hp = parseNPCHp(original.notes, 30);
+
+      try {
+        const { data, error } = await supabase
+          .from('npc_instances')
+          .insert({
+            session_id: session.id,
+            map_id: original.mapId,
+            template_id: original.templateId,
+            display_name: nextTokenName(original.displayName || 'NPC', onThisMap.map((i) => i.displayName ?? '')),
+            token_url: original.tokenUrl,
+            size: original.size,
+            position_x: spot.x,
+            position_y: spot.y,
+            is_visible: original.isVisible,
+            notes: formatNPCHp(hp.maxHp, hp.maxHp, hp.notes),
+          })
+          .select()
+          .single();
+        if (error || !data) return { success: false, error: error?.message || 'Failed to copy NPC' };
+
+        const instance = dbNPCInstanceToNPCInstance(data as DbNPCInstance);
+        addNPCInstance(instance);
+        return { success: true, instance };
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+      }
+    },
+    [session, addNPCInstance]
   );
 
   /**
@@ -438,6 +486,7 @@ export const useNPCs = () => {
     updateNPCTemplateDetails,
     deleteNPCTemplate,
     addNPCToMap,
+    duplicateNPC,
     updateNPCInstanceDetails,
     toggleNPCVisibility,
     moveNPCPosition,

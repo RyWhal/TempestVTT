@@ -8,11 +8,12 @@ interface TokenLayerProps {
   tokens: TokenProps[];
   nameOpacity?: number;
   interactionEnabled?: boolean;
+  labelScale?: number;
 }
 interface DragPosition { x: number; y: number; sequence: number }
 
 /** A single label pass below every body, including labels for the PC/NPC boundary. */
-export const TokenLayer = memo(function TokenLayer({ tokens, nameOpacity, interactionEnabled = true }: TokenLayerProps) {
+export const TokenLayer = memo(function TokenLayer({ tokens, nameOpacity, interactionEnabled = true, labelScale = 1 }: TokenLayerProps) {
   const alpha = normalizeTokenOpacity(nameOpacity);
   const [dragPositions, setDragPositions] = useState<Record<string, DragPosition>>({});
   const sequences = useRef<Record<string, number>>({});
@@ -24,7 +25,7 @@ export const TokenLayer = memo(function TokenLayer({ tokens, nameOpacity, intera
       {visibleTokens.map(token => {
         const key = `${token.type}:${token.id}`;
         const position = dragPositions[key];
-        return <TokenNameLabel key={key} {...token} x={position?.x ?? token.x} y={position?.y ?? token.y} glide={!position} />;
+        return <TokenNameLabel key={key} {...token} x={position?.x ?? token.x} y={position?.y ?? token.y} glide={!position} scale={labelScale} />;
       })}
     </Layer>
     <Layer name="token-bodies" listening={interactionEnabled}>
