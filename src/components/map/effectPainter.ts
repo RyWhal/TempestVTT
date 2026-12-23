@@ -175,3 +175,12 @@ export const paintEffectTile = (ctx: Context, tile: MapEffectTile, size: number,
   ctx.textBaseline = 'middle';
   ctx.fillText(glyphs.get(tile.type) ?? '', size / 2, size / 2);
 };
+
+/** Every grid square on the straight line from one square to another. */
+export const cellsBetween = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+  const steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+  return Array.from({ length: steps + 1 }, (_, step) => ({
+    x: Math.round(from.x + ((to.x - from.x) * step) / (steps || 1)),
+    y: Math.round(from.y + ((to.y - from.y) * step) / (steps || 1)),
+  }));
+};

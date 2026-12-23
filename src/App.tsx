@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { ToastProvider } from './components/shared/Toast';
+import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { Home } from './components/session/Home';
 import { LegacyRouteAlias } from './components/session/LegacyRouteAlias';
 import { useSessionStore } from './stores/sessionStore';
@@ -189,9 +190,11 @@ const AppContent: React.FC = () => {
 
 const App: React.FC = () => {
   return (
-    <ToastProvider>
-      <AppContent />
-    </ToastProvider>
+    <ErrorBoundary label="Tempest Table" className="min-h-screen" offerReload>
+      <ToastProvider>
+        <AppContent />
+      </ToastProvider>
+    </ErrorBoundary>
   );
 };
 

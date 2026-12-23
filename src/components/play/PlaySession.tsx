@@ -13,6 +13,7 @@ import {
   Sparkles,
   Copy,
   Check,
+  Link2,
 } from 'lucide-react';
 import { MapCanvas } from '../map/MapCanvas';
 import { PingEdgeArrows } from '../map/PingEdgeArrows';
@@ -31,6 +32,8 @@ import { useSessionStore, useIsGM } from '../../stores/sessionStore';
 import { useAudioStore } from '../../stores/audioStore';
 import { useSession } from '../../hooks/useSession';
 import { useToast } from '../shared/Toast';
+import { ErrorBoundary } from '../shared/ErrorBoundary';
+import { inviteLink } from '../../lib/sessionCode';
 import { useMotionStore } from '../../stores/motionStore';
 
 const DRAWER_WIDTH_CLASS = 'w-80 2xl:w-96';
@@ -75,13 +78,13 @@ export const PlaySession: React.FC = () => {
   const toggleMute = useAudioStore((state) => state.toggleMute);
   const reduceMotion = useMotionStore((state) => state.reduceMotion);
   const toggleReduceMotion = useMotionStore((state) => state.toggleReduceMotion);
-  const [codeCopied, setCodeCopied] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
 
   useEffect(() => {
-    if (!codeCopied) return;
-    const timer = setTimeout(() => setCodeCopied(false), 1800);
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 1800);
     return () => clearTimeout(timer);
-  }, [codeCopied]);
+  }, [copied]);
 
   if (!session || !currentUser) return null;
 
@@ -100,13 +103,23 @@ export const PlaySession: React.FC = () => {
   const visiblePanel: ActivePanelTab =
     !isGM && (activePanel === 'maps' || activePanel === 'settings') ? 'tokens' : activePanel;
 
-  const handleCopyCode = async () => {
+  const handleCopy = async (what: 'code' | 'link') => {
+    const text = what === 'code' ? session.code : inviteLink(window.location.origin, session.code);
     try {
-      await navigator.clipboard.writeText(session.code);
-      setCodeCopied(true);
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
     } catch {
-      showToast(`Table code: ${session.code}`, 'info');
+      showToast(what === 'code' ? `Table code: ${text}` : text, 'info');
     }
+  };
+
+  const handleLeave = async () => {
+    const message = isGM
+      ? 'Leave this table? You give up the GM seat, and anyone can claim it.'
+      : 'Leave this table? Your character becomes free for others to claim.';
+    if (!confirm(message)) return;
+    await leaveSession();
+    navigate('/');
   };
 
   const connectionLabel =
@@ -114,7 +127,9 @@ export const PlaySession: React.FC = () => {
       ? 'Connected'
       : connectionStatus === 'reconnecting'
       ? 'Reconnecting…'
-      : 'Disconnected';
+      : connectionStatus === 'connecting'
+      ? 'Connecting…'
+      : 'Disconnected: changes by others will not show up';
 
   const handleClaimGM = async () => {
     const confirmed = confirm('Assume GM permissions for this table?');
@@ -136,17 +151,30 @@ export const PlaySession: React.FC = () => {
           <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-slate-950/50 px-3.5 py-1.5 backdrop-blur-2xl shadow-2xl">
             {session.code && (
               <button
-                onClick={() => void handleCopyCode()}
-                title="Copy table code to share with players"
+                onClick={() => void handleCopy('code')}
+                title="Copy the table code"
                 aria-label={`Table code ${session.code}. Click to copy.`}
                 className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[11px] tracking-wider text-slate-200 transition-all hover:bg-slate-700 active:scale-95"
               >
-                {codeCopied ? 'Copied' : session.code}
-                {codeCopied ? (
+                {copied === 'code' ? 'Copied' : session.code}
+                {copied === 'code' ? (
                   <Check className="h-3 w-3 text-emerald-400 animate-badge-pop" />
                 ) : (
                   <Copy className="h-3 w-3 text-slate-400" />
                 )}
+              </button>
+            )}
+
+            {session.code && (
+              <button
+                onClick={() => void handleCopy('link')}
+                title="Copy an invite link"
+                aria-label={copied === 'link' ? 'Invite link copied' : 'Copy an invite link'}
+                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+              >
+                {copied === 'link'
+                  ? <Check className="h-3.5 w-3.5 text-emerald-400 animate-badge-pop" />
+                  : <Link2 className="h-3.5 w-3.5" />}
               </button>
             )}
 
@@ -157,7 +185,7 @@ export const PlaySession: React.FC = () => {
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
                 connectionStatus === 'connected'
                   ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
-                  : connectionStatus === 'reconnecting'
+                  : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
                   ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20 animate-soft-pulse'
                   : 'bg-red-500/10 text-red-300 border border-red-500/20'
               }`}
@@ -221,11 +249,9 @@ export const PlaySession: React.FC = () => {
             </button>
 
             <button
-              onClick={async () => {
-                await leaveSession();
-                navigate('/');
-              }}
-              title="Leave Session"
+              onClick={() => void handleLeave()}
+              title="Leave the table"
+              aria-label="Leave the table"
               className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -238,7 +264,9 @@ export const PlaySession: React.FC = () => {
       <div className="relative flex-1 overflow-hidden">
         {/* Map Canvas - Full Edge-to-Edge Coverage */}
         <div className="absolute inset-0 z-0">
-          <MapCanvas isMeasureMode={isMeasureMode} isPingMode={isPingMode} />
+          <ErrorBoundary label="The map">
+            <MapCanvas isMeasureMode={isMeasureMode} isPingMode={isPingMode} />
+          </ErrorBoundary>
         </div>
 
         <PingEdgeArrows drawerOpen={visiblePanel !== null} />
@@ -259,60 +287,62 @@ export const PlaySession: React.FC = () => {
         {visiblePanel !== null && (
           <aside className={`absolute right-3 top-14 bottom-3 z-20 ${DRAWER_WIDTH_CLASS} animate-drawer-in flex flex-col rounded-3xl border border-white/15 bg-slate-950/50 backdrop-blur-2xl shadow-2xl overflow-hidden text-slate-100`}>
             <div key={visiblePanel} className="flex-1 overflow-hidden animate-fade-in">
-              {visiblePanel === 'tokens' && (
-                <TokenHubPanel onClose={() => setActivePanel(null)} />
-              )}
-              {visiblePanel === 'initiative' && (
-                <div className="h-full p-2">
-                  <InitiativePanel />
-                </div>
-              )}
-              {visiblePanel === 'maps' && isGM && (
-                <div className="flex h-full flex-col">
-                  <div className="flex items-center justify-between border-b border-slate-800/80 p-3">
-                    <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                      <MapIcon className="h-4 w-4 text-blue-400" /> Map Manager
-                    </h2>
-                    <button
-                      onClick={() => setActivePanel(null)}
-                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+              <ErrorBoundary label="This panel">
+                {visiblePanel === 'tokens' && (
+                  <TokenHubPanel onClose={() => setActivePanel(null)} />
+                )}
+                {visiblePanel === 'initiative' && (
+                  <div className="h-full p-2">
+                    <InitiativePanel />
                   </div>
-                  <div className="flex-1 overflow-y-auto p-2">
-                    <MapManager />
+                )}
+                {visiblePanel === 'maps' && isGM && (
+                  <div className="flex h-full flex-col">
+                    <div className="flex items-center justify-between border-b border-slate-800/80 p-3">
+                      <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                        <MapIcon className="h-4 w-4 text-blue-400" /> Map Manager
+                      </h2>
+                      <button
+                        onClick={() => setActivePanel(null)}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-2">
+                      <MapManager />
+                    </div>
                   </div>
-                </div>
-              )}
-              {visiblePanel === 'chat' && (
-                <div className="h-full overflow-hidden">
-                  <ChatPanel />
-                </div>
-              )}
-              {visiblePanel === 'dice' && (
-                <div className="h-full overflow-hidden p-2">
-                  <DicePanel />
-                </div>
-              )}
-              {visiblePanel === 'settings' && isGM && (
-                <div className="flex h-full flex-col">
-                  <div className="flex items-center justify-between border-b border-slate-800/80 p-3">
-                    <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                      <Settings className="h-4 w-4 text-blue-400" /> GM Settings
-                    </h2>
-                    <button
-                      onClick={() => setActivePanel(null)}
-                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+                )}
+                {visiblePanel === 'chat' && (
+                  <div className="h-full overflow-hidden">
+                    <ChatPanel />
                   </div>
-                  <div className="flex-1 overflow-y-auto p-2">
-                    <GMSettings />
+                )}
+                {visiblePanel === 'dice' && (
+                  <div className="h-full overflow-hidden p-2">
+                    <DicePanel />
                   </div>
-                </div>
-              )}
+                )}
+                {visiblePanel === 'settings' && isGM && (
+                  <div className="flex h-full flex-col">
+                    <div className="flex items-center justify-between border-b border-slate-800/80 p-3">
+                      <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                        <Settings className="h-4 w-4 text-blue-400" /> GM Settings
+                      </h2>
+                      <button
+                        onClick={() => setActivePanel(null)}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-2">
+                      <GMSettings />
+                    </div>
+                  </div>
+                )}
+              </ErrorBoundary>
             </div>
           </aside>
         )}

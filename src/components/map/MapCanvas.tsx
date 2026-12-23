@@ -15,14 +15,15 @@ import { trackedHp } from '../../lib/npcHp';
 import { TokenLayer } from './TokenLayer';
 import type { TokenProps } from './Token';
 import { TokenPopover } from './TokenPopover';
-import { GridOverlay } from './GridOverlay';
+import { cellsBetween } from './effectPainter';
+import { GridOverlay, MIN_GRID_CELL_SIZE } from './GridOverlay';
 import { FogLayer } from './FogLayer';
 import { DrawingLayer } from './DrawingLayer';
 import { MapEffectsLayer } from './MapEffectsLayer';
 import { PingMarker } from './PingMarker';
 import { ERASER_RADIUS, findDrawingAt } from './drawingHitTest';
 import { tokenKey, useTokenMoves, type TokenType } from './useTokenMoves';
-import type { FogRegion, DrawingRegion, DrawingShape, TokenSize, MapEffectTile } from '../../types';
+import type { FogRegion, DrawingRegion, DrawingShape, MapEffectTile } from '../../types';
 import { isDrawingColor } from '../../types';
 import { nanoid } from 'nanoid';
 import { useToast } from '../shared/Toast';
@@ -30,15 +31,6 @@ import { useSharedMeasurements } from '../../hooks/useSharedMeasurements';
 import { useMeasurementSettingsStore } from '../../stores/measurementSettingsStore';
 import { MeasurementOverlay } from './MeasurementOverlay';
 import { useShallow } from 'zustand/react/shallow';
-
-const TOKEN_SIZE_ORDER: TokenSize[] = [
-  'tiny',
-  'small',
-  'medium',
-  'large',
-  'huge',
-  'gargantuan',
-];
 
 interface Point { x: number; y: number }
 
@@ -49,7 +41,7 @@ type Gesture =
   | { kind: 'draw'; mapId: string; region: DrawingRegion }
   | { kind: 'erase' }
   | { kind: 'measure' }
-  | { kind: 'effect'; mapId: string; removing: boolean; before: MapEffectTile[]; last: string };
+  | { kind: 'effect'; mapId: string; removing: boolean; before: MapEffectTile[]; last: Point | null };
 
 const NO_POINTS: Point[] = [];
 
@@ -149,7 +141,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const tokenPositionsByMap = useMapStore((state) => state.tokenPositionsByMap);
   const measureShape = useMapStore((state) => state.measureShape);
   const { characters } = useCharacters();
-  const { currentMapNPCs, updateNPCInstanceDetails } = useNPCs();
+  const { currentMapNPCs } = useNPCs();
   const { updateFogData, addDrawing, updateEffectData, eraseDrawingRegions } = useMap();
   const { showToast } = useToast();
   const pushUndo = useUndoStore((state) => state.push);
@@ -161,7 +153,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const canDrawOnMap = isGM || Boolean(session?.allowPlayersDrawings);
   const isDrawActive = Boolean(canDrawOnMap && drawingTool);
   const isFogActive = Boolean(isGM && fogToolMode);
-  const isEffectActive = Boolean(isGM && effectPaintMode && activeMap?.effectsEnabled && activeMap.gridEnabled);
+  const isEffectActive = Boolean(isGM && effectPaintMode && activeMap?.effectsEnabled && activeMap.gridCellSize >= MIN_GRID_CELL_SIZE);
   const hasTool = isPingMode || isMeasureMode || isEffectActive || isFogActive || isDrawActive;
   /** Holding Space lends the pointer back to the map, to pan without leaving the tool. */
   const toolHasPointer = hasTool && !isSpaceHeld;
@@ -489,14 +481,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const paintEffectAt = useCallback((current: Extract<Gesture, { kind: 'effect' }>, point: Point) => {
     const map = useMapStore.getState().activeMap;
     if (!map || map.id !== current.mapId || map.gridCellSize <= 0) return;
-    const gridX = Math.floor((point.x - map.gridOffsetX) / map.gridCellSize);
-    const gridY = Math.floor((point.y - map.gridOffsetY) / map.gridCellSize);
-    const cell = `${gridX},${gridY}`;
-    if (current.last === cell) return;
+    const cell = {
+      x: Math.floor((point.x - map.gridOffsetX) / map.gridCellSize),
+      y: Math.floor((point.y - map.gridOffsetY) / map.gridCellSize),
+    };
+    if (current.last?.x === cell.x && current.last.y === cell.y) return;
+    // A quick drag skips squares between two pointer events; fill them in.
+    const painted = cellsBetween(current.last ?? cell, cell);
     current.last = cell;
-    const others = map.effectData.filter((tile) => tile.gridX !== gridX || tile.gridY !== gridY);
+    const keys = new Set(painted.map(({ x, y }) => `${x},${y}`));
+    const others = map.effectData.filter((tile) => !keys.has(`${tile.gridX},${tile.gridY}`));
     setEffectData(map.id, current.removing ? others : [
-      ...others, { id: nanoid(), gridX, gridY, type: effectType, seed: Math.floor(Math.random() * 100000) },
+      ...others,
+      ...painted.map(({ x, y }) => ({
+        id: nanoid(), gridX: x, gridY: y, type: effectType, seed: Math.floor(Math.random() * 100000),
+      })),
     ]);
   }, [effectType, setEffectData]);
 
@@ -643,7 +642,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
       const gridY = Math.floor((point.y - map.gridOffsetY) / map.gridCellSize);
       const existing = map.effectData.find((tile) => tile.gridX === gridX && tile.gridY === gridY);
       const next: Gesture = {
-        kind: 'effect', mapId: map.id, removing: existing?.type === effectType, before: map.effectData, last: '',
+        kind: 'effect', mapId: map.id, removing: existing?.type === effectType, before: map.effectData, last: null,
       };
       gesture.current = next;
       paintEffectAt(next, point);
@@ -758,7 +757,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   keyHandler.current = (event) => {
     if (isTypingTarget(event.target)) return;
     if (event.key === 'Escape') {
-      if (gesture.current) cancelGesture();
+      if (gesture.current) {
+        cancelGesture();
+        // One press stops the stroke; the next puts the tool down.
+        event.preventDefault();
+      }
       else clearSelection();
       return;
     }
@@ -813,16 +816,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
   const tokenSizeOverrideEnabled = activeMap?.tokenSizeOverrideEnabled ?? false;
   const mediumTokenSizePx = activeMap?.mediumTokenSizePx ?? null;
   const zoomPercent = Math.round(viewportScale * 100);
+  const activeToolLabel = isFogActive
+    ? `${fogToolMode === 'reveal' ? 'Removing' : 'Adding'} fog`
+    : isEffectActive
+      ? `Painting ${effectType}`
+      : isDrawActive && drawingTool
+        ? { free: 'Drawing', line: 'Drawing a line', square: 'Drawing a square', circle: 'Drawing a circle', emoji: 'Stamping', eraser: 'Erasing' }[drawingTool]
+        : isMeasureMode ? 'Measuring' : isPingMode ? 'Click to ping' : null;
   // In quarter steps, so zooming re-renders the labels only now and then.
   const labelScale = Math.min(3, Math.max(1, Math.round(4 / viewportScale) / 4));
-  const selectedNpc = useMemo(() => {
-    if (selectedTokenType !== 'npc' || !selectedTokenId) return null;
-    return currentMapNPCs.find((npc) => npc.id === selectedTokenId) ?? null;
-  }, [currentMapNPCs, selectedTokenId, selectedTokenType]);
-  const canResizeNpc = isGM || allowPlayersMoveNpcs;
-  const selectedNpcSizeIndex = selectedNpc
-    ? TOKEN_SIZE_ORDER.indexOf(selectedNpc.size || 'medium')
-    : -1;
 
   // Memoized because zooming and panning render this component constantly
   // while the tokens themselves have not changed.
@@ -927,7 +929,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
               />
             </Layer>
 
-            {activeMap.effectsEnabled && activeMap.gridEnabled && (
+            {activeMap.effectsEnabled && activeMap.gridCellSize >= MIN_GRID_CELL_SIZE && (
               <MapEffectsLayer
                 tiles={activeMap.effectData}
                 cellSize={gridCellSize}
@@ -1010,29 +1012,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
         </div>
       )}
 
-      {/* Fog tool indicator */}
-      {isFogActive && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-sm rounded-lg px-4 py-2 border border-slate-600">
-          <span className="text-slate-100">
-            Fog Tool: <span className="font-semibold capitalize">{fogToolMode}</span>
-            {' - '}
-            <span className="capitalize">{fogToolShape}</span>
-          </span>
-        </div>
-      )}
-
-      {isEffectActive && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/50 px-4 py-1.5 backdrop-blur-2xl shadow-2xl text-slate-100 text-xs font-semibold">
-          Effect Paint: <span className="font-semibold capitalize">{effectType}</span>
-        </div>
-      )}
-
-      {/* Drawing tool indicator */}
-      {drawingTool && canDrawOnMap && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/50 px-4 py-1.5 backdrop-blur-2xl shadow-2xl text-slate-100 text-xs font-semibold">
-          <span>
-            Drawing Tool: <span className="font-semibold capitalize text-blue-400">{drawingTool}</span>
-          </span>
+      {activeToolLabel && (
+        <div className="pointer-events-none absolute left-1/2 top-14 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/70 px-4 py-1.5 text-xs font-semibold text-slate-100 shadow-2xl backdrop-blur-2xl">
+          {activeToolLabel}
         </div>
       )}
 
@@ -1080,33 +1062,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ isMeasureMode = false, isP
               </button>
             </div>
           </div>
-          {selectedNpc && canResizeNpc && selectedNpcSizeIndex >= 0 && (
-            <div className="bg-slate-950/50 backdrop-blur-2xl rounded-2xl border border-white/15 p-2.5 shadow-2xl">
-              <div className="text-xs text-slate-400 mb-2">
-                NPC Size:{' '}
-                <span className="text-slate-200">{selectedNpc.displayName || 'NPC'}</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max={TOKEN_SIZE_ORDER.length - 1}
-                value={selectedNpcSizeIndex}
-                onChange={(e) => {
-                  const nextIndex = parseInt(e.target.value, 10);
-                  const nextSize = TOKEN_SIZE_ORDER[nextIndex];
-                  if (nextSize) {
-                    void updateNPCInstanceDetails(selectedNpc.id, { size: nextSize }).then((result) => {
-                      if (!result.success) showToast(result.error || 'Unable to resize token', 'error');
-                    });
-                  }
-                }}
-                className="w-40 h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-tempest-400"
-              />
-              <div className="mt-1 text-xs text-slate-500 capitalize">
-                {TOKEN_SIZE_ORDER[selectedNpcSizeIndex]}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

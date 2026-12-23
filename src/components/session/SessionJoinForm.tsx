@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { LogIn } from 'lucide-react';
 import { Button } from '../shared/Button';
 import { Input } from '../shared/Input';
@@ -6,7 +7,7 @@ import { CardHeader, CardTitle } from '../shared/Card';
 import { useToast } from '../shared/Toast';
 import { useSession } from '../../hooks/useSession';
 import { validateUsername } from '../../lib/validation';
-import { isValidSessionCodeFormat, normalizeSessionCode } from '../../lib/sessionCode';
+import { inviteCodeFromHash, isValidSessionCodeFormat, normalizeSessionCode } from '../../lib/sessionCode';
 import { supabase } from '../../lib/supabase';
 
 type SessionPlayerOption = {
@@ -21,7 +22,8 @@ interface SessionJoinFormProps {
 export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) => {
   const { showToast } = useToast();
   const { joinSession } = useSession();
-  const [sessionCode, setSessionCode] = useState('');
+  const invitedTo = inviteCodeFromHash(useLocation().hash);
+  const [sessionCode, setSessionCode] = useState(invitedTo ?? '');
   const [username, setUsername] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errors, setErrors] = useState<{ sessionCode?: string; username?: string }>({});
@@ -137,7 +139,7 @@ export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) =
           onChange={handleCodeChange}
           error={errors.sessionCode}
           className="text-center font-mono text-lg tracking-wider"
-          autoFocus
+          autoFocus={!invitedTo}
         />
 
         <Input
@@ -146,6 +148,7 @@ export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) =
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           error={errors.username}
+          autoFocus={Boolean(invitedTo)}
         />
 
         {isLoadingPlayers ? (

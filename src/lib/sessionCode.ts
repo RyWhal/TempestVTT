@@ -34,3 +34,15 @@ export const normalizeSessionCode = (code: string): string => {
   }
   return code.toUpperCase();
 };
+
+/**
+ * A link that opens the join form with the code filled in. The code sits after
+ * the #, which browsers keep to themselves, so it stays out of server logs.
+ */
+export const inviteLink = (origin: string, code: string): string => `${origin}/play?mode=join#${code}`;
+
+/** The table code in an invite link's hash, or null when there is none. */
+export const inviteCodeFromHash = (hash: string): string | null => {
+  const code = normalizeSessionCode(hash.replace(/^#/, ''));
+  return isValidSessionCodeFormat(code) ? code : null;
+};

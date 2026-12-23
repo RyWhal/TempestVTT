@@ -255,6 +255,12 @@ export const useSession = () => {
           }
         }
 
+        // Coming from another table: its map, chat and initiative stay behind.
+        if (useSessionStore.getState().session?.id !== joinedSession.id) {
+          clearMapState();
+          clearChatState();
+          clearInitiativeState();
+        }
         setSession(joinedSession);
         // The seat on the session decides, not the player row: the row of a GM
         // who was replaced while away can still carry the old flag.
@@ -277,7 +283,7 @@ export const useSession = () => {
         };
       }
     },
-    [setSession, setCurrentUser]
+    [setSession, setCurrentUser, clearMapState, clearChatState, clearInitiativeState]
   );
 
   const loadSessionData = useCallback(
