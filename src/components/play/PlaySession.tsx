@@ -37,7 +37,8 @@ import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { inviteLink } from '../../lib/sessionCode';
 import { useMotionStore } from '../../stores/motionStore';
 
-const DRAWER_WIDTH_CLASS = 'w-80 2xl:w-96';
+// On a phone it fills the space beside the toolbar, which stays in reach.
+const DRAWER_WIDTH_CLASS = 'max-sm:left-[4.5rem] sm:w-80 2xl:w-96';
 
 export const PlaySession: React.FC = () => {
   const navigate = useNavigate();
@@ -49,7 +50,10 @@ export const PlaySession: React.FC = () => {
   const { leaveSession, claimGM, releaseGM, loadChatData, loadInitiativeData, loadNpcTemplateData } = useSession();
 
   // Panel state driven by left toolbar dock
-  const [activePanel, setActivePanel] = useState<ActivePanelTab>('tokens');
+  const [activePanel, setActivePanel] = useState<ActivePanelTab>(
+    // A phone has no room for the map and a panel side by side: show the map.
+    () => (window.matchMedia?.('(max-width: 639px)').matches ? null : 'tokens')
+  );
   const [isMeasureMode, setIsMeasureMode] = useState(false);
   const [isPingMode, setIsPingMode] = useState(false);
 
@@ -147,24 +151,24 @@ export const PlaySession: React.FC = () => {
   };
 
   return (
-    <div className="tempest-shell flex h-screen w-screen flex-col overflow-hidden bg-slate-950 font-sans">
+    <div className="tempest-shell flex h-screen h-dvh w-screen flex-col overflow-hidden bg-slate-950 font-sans">
       {/* Top Floating Glassmorphic Pill Header */}
       <header className="absolute top-3 right-3 z-30 flex h-10 items-center justify-end pointer-events-none">
         {/* Right Status Controls */}
         <div className="flex items-center gap-2 pointer-events-auto">
-          <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-slate-950/50 px-3.5 py-1.5 backdrop-blur-2xl shadow-2xl">
+          <div className="flex items-center gap-1 rounded-full border border-white/15 bg-slate-950/50 px-2.5 py-1.5 sm:gap-2.5 sm:px-3.5 backdrop-blur-2xl shadow-2xl">
             {session.code && (
               <button
                 onClick={() => void handleCopy('code')}
                 title="Copy the table code"
                 aria-label={`Table code ${session.code}. Click to copy.`}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[11px] tracking-wider text-slate-200 transition-all hover:bg-slate-700 active:scale-95"
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 whitespace-nowrap px-2 py-0.5 font-mono text-[11px] tracking-wider max-sm:tracking-normal text-slate-200 transition-all hover:bg-slate-700 active:scale-95"
               >
                 {copied === 'code' ? 'Copied' : session.code}
                 {copied === 'code' ? (
                   <Check className="h-3 w-3 text-emerald-400 animate-badge-pop" />
                 ) : (
-                  <Copy className="h-3 w-3 text-slate-400" />
+                  <Copy className="h-3 w-3 text-slate-400 max-sm:hidden" />
                 )}
               </button>
             )}
