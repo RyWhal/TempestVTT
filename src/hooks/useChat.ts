@@ -4,6 +4,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useChatStore } from '../stores/chatStore';
 import { dbChatMessageToChatMessage, dbDiceRollToDiceRoll, type DbChatMessage, type DbDiceRoll } from '../types';
 import { createRollResults } from '../lib/dice';
+import { canSeeRoll } from '../lib/rollVisibility';
 import {
   broadcastChatMessage,
   broadcastDiceRoll,
@@ -144,16 +145,10 @@ export const useChat = () => {
 
         if (data) {
           const roll = dbDiceRollToDiceRoll(data as DbDiceRoll);
+          if (canSeeRoll(roll, currentUser)) addDiceRoll(roll);
+          // The broadcast is a fast path that reaches every screen at the table,
+          // so only public rolls take it. The GM gets the others from the database.
           if (roll.visibility === 'public') {
-            addDiceRoll(roll);
-          } else if (roll.visibility === 'gm_only' && currentUser.isGm) {
-            addDiceRoll(roll);
-          } else if (roll.visibility === 'self' && roll.username === currentUser.username) {
-            addDiceRoll(roll);
-          }
-          // The broadcast is a fast path for other players' screens. A roll
-          // marked "self" has no other audience, so it never leaves this client.
-          if (roll.visibility !== 'self') {
             detachBroadcast('dice', broadcastDiceRoll({ sessionId: session.id, roll }));
           }
         }

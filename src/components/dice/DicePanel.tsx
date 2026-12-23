@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Dices } from 'lucide-react';
+import { Dices, EyeOff, RotateCw } from 'lucide-react';
 import { useChat } from '../../hooks/useChat';
 import { useCharacters } from '../../hooks/useCharacters';
 import { useDiceSettingsStore } from '../../stores/diceSettingsStore';
@@ -135,6 +135,22 @@ export const DicePanel: React.FC = () => {
     }
   };
 
+  /** The same dice again, for a player who attacks three times in a row. */
+  const handleRollAgain = async (roll: DiceRoll) => {
+    if (isRolling) return;
+    playDiceRollSound();
+    setIsRolling(true);
+    const result = await rollDice(roll.rollExpression, {
+      visibility: roll.visibility,
+      plotDieEnabled: plotDiceFeatureEnabled && Boolean(roll.plotDiceResults?.length),
+      characterName: myCharacter?.name,
+      mode: roll.rollResults.mode ?? 'normal',
+    });
+    setIsRolling(false);
+    if (!result.success) showToast(result.error || 'Failed to roll dice', 'error');
+    else if (!showDiceAnimations) playRollHighlightSound(getResultsHighlight(result.results));
+  };
+
   const standardDiceCount = Object.values(dice).reduce((a, b) => a + b, 0);
   const hasPlotDie = plotDiceFeatureEnabled && plotDieEnabled;
   const isPlotOnly = hasPlotDie && standardDiceCount === 0;
@@ -212,7 +228,7 @@ export const DicePanel: React.FC = () => {
               >
                 <DiceIcon sides={sides} className="h-6 w-6" />
                 {isActive && (
-                  <span className="absolute -top-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-blue-600 font-mono text-[10px] font-extrabold text-white shadow-md">
+                  <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 font-mono text-[10px] font-extrabold text-white shadow-md">
                     {count}
                   </span>
                 )}
@@ -366,7 +382,12 @@ export const DicePanel: React.FC = () => {
         ) : (
           <div className="space-y-2">
             {sortedRolls.map((roll) => (
-              <DiceRollItem key={roll.id} roll={roll} isFresh={freshRollIds.has(roll.id)} />
+              <DiceRollItem
+                key={roll.id}
+                roll={roll}
+                isFresh={freshRollIds.has(roll.id)}
+                onRollAgain={roll.username === currentUser?.username ? handleRollAgain : undefined}
+              />
             ))}
           </div>
         )}
@@ -378,6 +399,7 @@ export const DicePanel: React.FC = () => {
 interface DiceRollItemProps {
   roll: DiceRoll;
   isFresh?: boolean;
+  onRollAgain?: (roll: DiceRoll) => void;
 }
 
 const HIGHLIGHT_STYLES = {
@@ -393,7 +415,7 @@ const HIGHLIGHT_STYLES = {
   },
 } as const;
 
-const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll, isFresh = false }) => {
+const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll, isFresh = false, onRollAgain }) => {
   const accent = usePlayerAccent(roll.username);
   const animationsEnabled = useDiceSettingsStore(state => state.showDiceAnimations);
   const pending = useChatStore(state => state.revealedRollId !== roll.id && state.rollAnimationQueue.some(item => item.id === roll.id));
@@ -472,6 +494,22 @@ const DiceRollItem: React.FC<DiceRollItemProps> = ({ roll, isFresh = false }) =>
           {formattedTime && <span>{formattedTime}</span>}
           {formattedTime && <span>•</span>}
           <span>{roll.rollExpression}</span>
+          {roll.visibility !== 'public' && (
+            <span className="inline-flex items-center gap-0.5 text-slate-400">
+              <EyeOff className="h-3 w-3" /> {roll.visibility === 'self' ? 'Self only' : 'GM only'}
+            </span>
+          )}
+          {onRollAgain && !resultHidden && (
+            <button
+              type="button"
+              onClick={() => onRollAgain(roll)}
+              title="Roll this again"
+              aria-label={`Roll ${roll.rollExpression} again`}
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            >
+              <RotateCw className="h-3 w-3" />
+            </button>
+          )}
         </span>
       </div>
 

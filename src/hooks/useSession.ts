@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { canSeeRoll, visibleRollsFilter } from '../lib/rollVisibility';
 import { generateSessionCode } from '../lib/sessionCode';
 import { useSessionStore } from '../stores/sessionStore';
 import { useMapStore } from '../stores/mapStore';
@@ -419,6 +420,7 @@ export const useSession = () => {
               .from('dice_rolls')
               .select('*')
               .eq('session_id', sessionId)
+              .or(visibleRollsFilter(useSessionStore.getState().currentUser))
               .order('created_at', { ascending: false })
               .limit(50),
           ]);
@@ -430,7 +432,11 @@ export const useSession = () => {
           }
 
           if (rollsResult.data) {
-            setDiceRolls((rollsResult.data as DbDiceRoll[]).map(dbDiceRollToDiceRoll).reverse());
+            const viewer = useSessionStore.getState().currentUser;
+            setDiceRolls(
+              (rollsResult.data as DbDiceRoll[]).map(dbDiceRollToDiceRoll)
+                .filter((roll) => canSeeRoll(roll, viewer)).reverse()
+            );
           }
         } catch (error) {
           console.error('Error loading chat data:', error);

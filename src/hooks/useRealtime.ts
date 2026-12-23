@@ -6,6 +6,7 @@ import { useMapStore } from '../stores/mapStore';
 import { useChatStore } from '../stores/chatStore';
 import { useInitiativeStore } from '../stores/initiativeStore';
 import { useSession } from './useSession';
+import { canSeeRoll } from '../lib/rollVisibility';
 import { playDiceRollSound, playRollHighlightSound } from '../lib/audio';
 import { getRollHighlight } from '../components/dice/dicePresentation';
 import { applyCharacterPlacement, type CharacterPlacement } from '../lib/characterPlacement';
@@ -208,6 +209,7 @@ export const useRealtime = () => {
     const announceOtherPlayersRoll = (roll: DiceRoll) => {
       if (roll.username === currentUserRef.current?.username) return;
       if (!announceRemoteRoll(roll)) return;
+      playDiceRollSound();
       const highlight = getRollHighlight(roll);
       if (!highlight) return;
       const timer = setTimeout(() => {
@@ -470,16 +472,9 @@ export const useRealtime = () => {
       },
       (payload) => {
         const roll = dbDiceRollToDiceRoll(payload.new as DbDiceRoll);
-        const activeUser = currentUserRef.current;
-        if (roll.visibility === 'public') {
-          addDiceRoll(roll, false);
-          announceOtherPlayersRoll(roll);
-        } else if (roll.visibility === 'gm_only' && activeUser?.isGm) {
-          addDiceRoll(roll, false);
-          announceOtherPlayersRoll(roll);
-        } else if (roll.visibility === 'self' && roll.username === activeUser?.username) {
-          addDiceRoll(roll, false);
-        }
+        if (!canSeeRoll(roll, currentUserRef.current)) return;
+        addDiceRoll(roll, false);
+        announceOtherPlayersRoll(roll);
       }
     );
 
@@ -659,19 +654,9 @@ export const useRealtime = () => {
 
       if (rollPayload.sessionId !== sessionId) return;
       const roll = rollPayload.roll as DiceRoll;
-      const activeUser = currentUserRef.current;
-      if (roll.visibility === 'public') {
-        addDiceRoll(roll, false);
-        playDiceRollSound();
-        announceOtherPlayersRoll(roll);
-      } else if (roll.visibility === 'gm_only' && activeUser?.isGm) {
-        addDiceRoll(roll, false);
-        playDiceRollSound();
-        announceOtherPlayersRoll(roll);
-      } else if (roll.visibility === 'self' && roll.username === activeUser?.username) {
-        addDiceRoll(roll, false);
-        playDiceRollSound();
-      }
+      if (!canSeeRoll(roll, currentUserRef.current)) return;
+      addDiceRoll(roll, false);
+      announceOtherPlayersRoll(roll);
     });
 
     tokenChannel.on('broadcast', { event: 'dice_rolls_cleared' }, ({ payload }) => {
