@@ -13,6 +13,8 @@ The `tempestvtt-offline` preview in `../.claude/launch.json` (the `~/dev` worksp
 ## Database
 - Migrations are in `supabase/migrations/`. Most were applied by hand in the SQL Editor, so the Supabase migration history is incomplete. Check the live schema before assuming a migration has or hasn't run.
 - Apply a migration only with the user's OK. Migration 020 must be live before a frontend build that depends on it is deployed.
+- 021 and 022 were written on 2026-12-23 and not applied then. The frontend works before and after either. 021 is additive. 022 closes every table to people who have not joined it: apply it only after 021 is live, the matching frontend is deployed and anonymous sign-ins are on in Supabase. `supabase/rollback/` undoes 022.
+- `supabase/tests/members_only.mjs` checks both against an in-memory Postgres; its header says how to run it.
 
 ## Design rules
 - It should feel like a real table: never enforce what a real table couldn't (no snap-to-grid; fudging is fine).

@@ -46,7 +46,8 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <div role="status" aria-live="polite" className="fixed bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] flex-col gap-2">
+      {/* At the top beside the drawer: the chat box and the dice result sit lower. */}
+      <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-4 top-24 z-50 flex flex-col items-center gap-2 lg:left-20 lg:right-[21.5rem] 2xl:right-[25.5rem]">
         {toasts.map((toast) => (
           <ToastItem key={toast.id} toast={toast} onRemove={removeToast} />
         ))}
@@ -81,10 +82,10 @@ const ToastItem: React.FC<{
   return (
     <div
       className={`
-        flex items-center gap-3 px-4 py-3 rounded-lg border shadow-lg
+        pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-lg border shadow-lg
         transform transition-all duration-300
         ${backgrounds[toast.type]}
-        ${isVisible ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'}
+        ${isVisible ? 'translate-y-0 opacity-100' : '-translate-y-2 opacity-0'}
       `}
     >
       {icons[toast.type]}
