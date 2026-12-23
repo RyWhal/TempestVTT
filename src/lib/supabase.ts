@@ -44,7 +44,7 @@ export const uploadFile = async (
     // Every upload gets its own random path and is never edited in place, so
     // browsers can keep maps (up to 25 MB) instead of refetching them hourly.
     cacheControl: '31536000',
-    upsert: true,
+    upsert: false,
   });
 
   if (error) {

@@ -6,6 +6,7 @@ import { Home } from './components/session/Home';
 import { LegacyRouteAlias } from './components/session/LegacyRouteAlias';
 import { useSessionStore } from './stores/sessionStore';
 import { useSession } from './hooks/useSession';
+import { enterTable } from './lib/membership';
 import { useRealtime } from './hooks/useRealtime';
 import { supabase } from './lib/supabase';
 import { useSyncReducedMotionAttribute } from './hooks/useReducedMotion';
@@ -112,6 +113,9 @@ const AppContent: React.FC = () => {
         return;
       }
 
+      // Before anything is read: the table may only answer to its members.
+      if (session.code) await enterTable(session.code, currentUser.username);
+
       const { data: liveSession, error } = await supabase
         .from('sessions')
         .select('id')
@@ -126,9 +130,13 @@ const AppContent: React.FC = () => {
       if (!liveSession) {
         if (session.code) {
           lastHydratedSessionId.current = null;
-          await joinSession(session.code, currentUser.username, {
+          const result = await joinSession(session.code, currentUser.username, {
             hydrateSession: true,
           });
+          if (result.success || result.error !== 'Session not found') return;
+          // The table was deleted while this page was away.
+          clearSession();
+          setCurrentUser(null);
           return;
         }
 

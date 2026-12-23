@@ -8,6 +8,13 @@ const { fromMock } = vi.hoisted(() => ({
   fromMock: vi.fn(),
 }));
 
+vi.mock('../../lib/membership', () => ({
+  ensureSignedIn: vi.fn().mockResolvedValue(null),
+  enterTable: vi.fn().mockResolvedValue(null),
+  createTable: vi.fn().mockResolvedValue(null),
+  leaveTable: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('../../lib/supabase', () => ({
   supabase: {
     from: fromMock,

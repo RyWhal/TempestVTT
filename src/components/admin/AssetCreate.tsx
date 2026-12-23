@@ -7,6 +7,7 @@ import { Card, CardHeader, CardTitle } from '../shared/Card';
 import { useToast } from '../shared/Toast';
 import { useAdmin } from '../../hooks/useAdmin';
 import { uploadFile, STORAGE_BUCKETS } from '../../lib/supabase';
+import { ensureSignedIn } from '../../lib/membership';
 import { validateMapUpload, validateTokenUpload, getImageDimensions } from '../../lib/validation';
 import { nanoid } from 'nanoid';
 
@@ -100,6 +101,7 @@ export const AssetCreate: React.FC = () => {
       const bucket = assetType === 'map' ? STORAGE_BUCKETS.MAPS : STORAGE_BUCKETS.TOKENS;
       const storagePath = `global/${fileId}.${extension}`;
 
+      await ensureSignedIn();
       const uploadResult = await uploadFile(bucket, storagePath, file!);
       if ('error' in uploadResult) {
         showToast(uploadResult.error, 'error');

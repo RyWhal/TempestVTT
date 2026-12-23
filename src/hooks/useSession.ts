@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { createTable, enterTable, leaveTable } from '../lib/membership';
 import { canSeeRoll, visibleRollsFilter } from '../lib/rollVisibility';
 import { generateSessionCode } from '../lib/sessionCode';
 import { useSessionStore } from '../stores/sessionStore';
@@ -147,6 +148,19 @@ export const useSession = () => {
     }> => {
       try {
         const activateSession = options?.activateSession ?? true;
+        const made = await createTable(sessionName, username);
+        if (made) {
+          if ('error' in made) return { success: false, error: made.error };
+          const session = dbSessionToSession(made.session);
+          const creator = { username, characterId: null, isGm: true };
+          if (activateSession) {
+            setSession(session);
+            setCurrentUser(creator);
+          }
+          return { success: true, code: session.code, session, currentUser: creator };
+        }
+
+        // The database has no create_table yet (migration 021).
         let code = generateSessionCode();
         let attempts = 0;
         while (attempts < 5) {
@@ -218,6 +232,8 @@ export const useSession = () => {
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         const hydrateSession = options?.hydrateSession ?? true;
+        const problem = await enterTable(code, username);
+        if (problem) return { success: false, error: problem };
         const { data: sessionData, error: sessionError } = await supabase
           .from('sessions')
           .select('*')
@@ -603,6 +619,8 @@ export const useSession = () => {
         .update({ is_claimed: false, claimed_by_username: null })
         .eq('session_id', session.id)
         .eq('claimed_by_username', currentUser.username);
+      // Last: from here on the table no longer answers to this browser.
+      await leaveTable(session.id, currentUser.username);
     }
 
     clearSession();
