@@ -8,6 +8,7 @@ import { SessionJoinForm } from '../session/SessionJoinForm';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useMapStore } from '../../stores/mapStore';
 import { useChatStore } from '../../stores/chatStore';
+import { useInitiativeStore } from '../../stores/initiativeStore';
 
 type PlayEntryMode = 'overview' | 'create' | 'join';
 
@@ -33,6 +34,7 @@ export const PlayEntryHub: React.FC = () => {
     clearSession();
     clearMapState();
     clearChatState();
+    useInitiativeStore.getState().clearInitiativeState();
   };
 
   const handleSessionCreated = () => {
