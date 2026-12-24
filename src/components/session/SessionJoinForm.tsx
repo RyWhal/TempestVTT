@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { LogIn } from 'lucide-react';
 import { Button } from '../shared/Button';
 import { Input } from '../shared/Input';
@@ -6,13 +7,8 @@ import { CardHeader, CardTitle } from '../shared/Card';
 import { useToast } from '../shared/Toast';
 import { useSession } from '../../hooks/useSession';
 import { validateUsername } from '../../lib/validation';
-import { isValidSessionCodeFormat, normalizeSessionCode } from '../../lib/sessionCode';
-import { supabase } from '../../lib/supabase';
-
-type SessionPlayerOption = {
-  username: string;
-  isGm: boolean;
-};
+import { inviteCodeFromHash, isValidSessionCodeFormat, normalizeSessionCode } from '../../lib/sessionCode';
+import { peekTable } from '../../lib/membership';
 
 interface SessionJoinFormProps {
   onSuccess?: () => void;
@@ -21,58 +17,30 @@ interface SessionJoinFormProps {
 export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) => {
   const { showToast } = useToast();
   const { joinSession } = useSession();
-  const [sessionCode, setSessionCode] = useState('');
+  const invitedTo = inviteCodeFromHash(useLocation().hash);
+  const [sessionCode, setSessionCode] = useState(invitedTo ?? '');
   const [username, setUsername] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errors, setErrors] = useState<{ sessionCode?: string; username?: string }>({});
-  const [existingPlayers, setExistingPlayers] = useState<SessionPlayerOption[]>([]);
+  const [existingPlayers, setExistingPlayers] = useState<Array<{ username: string; isGm: boolean }>>([]);
+  const [tableName, setTableName] = useState<string | null>(null);
   const [isLoadingPlayers, setIsLoadingPlayers] = useState(false);
 
   useEffect(() => {
     const normalizedCode = normalizeSessionCode(sessionCode);
-    if (!isValidSessionCodeFormat(normalizedCode)) {
-      setExistingPlayers([]);
-      return;
-    }
+    setExistingPlayers([]);
+    setTableName(null);
+    setIsLoadingPlayers(false);
+    if (!isValidSessionCodeFormat(normalizedCode)) return;
 
     let isActive = true;
-
-    const loadPlayers = async () => {
-      setIsLoadingPlayers(true);
-
-      const { data: sessionData, error: sessionError } = await supabase
-        .from('sessions')
-        .select('id')
-        .eq('code', normalizedCode)
-        .single();
-
-      if (sessionError || !sessionData) {
-        if (isActive) {
-          setExistingPlayers([]);
-          setIsLoadingPlayers(false);
-        }
-        return;
-      }
-
-      const { data: playersData } = await supabase
-        .from('session_players')
-        .select('username, is_gm')
-        .eq('session_id', sessionData.id);
-
+    setIsLoadingPlayers(true);
+    void peekTable(normalizedCode).catch(() => null).then((table) => {
       if (!isActive) return;
-
-      const players =
-        playersData?.map((player) => ({
-          username: player.username,
-          isGm: player.is_gm,
-        })) ?? [];
-
-      players.sort((a, b) => a.username.localeCompare(b.username));
-      setExistingPlayers(players);
+      setTableName(table?.name ?? null);
+      setExistingPlayers(table?.players ?? []);
       setIsLoadingPlayers(false);
-    };
-
-    void loadPlayers();
+    });
     return () => {
       isActive = false;
     };
@@ -136,8 +104,14 @@ export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) =
           onChange={handleCodeChange}
           error={errors.sessionCode}
           className="text-center font-mono text-lg tracking-wider"
-          autoFocus
+          autoFocus={!invitedTo}
         />
+
+        {tableName && (
+          <p className="text-center text-sm text-slate-300">
+            You are joining <span className="font-semibold text-slate-100">{tableName}</span>
+          </p>
+        )}
 
         <Input
           label="Your Username"
@@ -145,6 +119,7 @@ export const SessionJoinForm: React.FC<SessionJoinFormProps> = ({ onSuccess }) =
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           error={errors.username}
+          autoFocus={Boolean(invitedTo)}
         />
 
         {isLoadingPlayers ? (

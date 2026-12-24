@@ -18,6 +18,23 @@ export function applyCharacterPlacement(row: CharacterPlacement) {
   }
 }
 
+/** What this client currently shows for a character on a map, as a database row. */
+export function currentCharacterPlacement(
+  sessionId: string,
+  mapId: string,
+  characterId: string
+): CharacterPlacement {
+  const position = useMapStore.getState().tokenPositionsByMap[mapId]?.characters[characterId];
+  return {
+    session_id: sessionId,
+    map_id: mapId,
+    character_id: characterId,
+    position_x: position?.x ?? 0,
+    position_y: position?.y ?? 0,
+    is_placed: Boolean(position),
+  };
+}
+
 export function hydrateCharacterPlacements(rows: CharacterPlacement[]) {
   const positions: ReturnType<typeof useMapStore.getState>['tokenPositionsByMap'] = {};
   for (const row of rows) {

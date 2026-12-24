@@ -6,11 +6,19 @@ import { buildSessionExport } from '../../lib/sessionExport';
 import { Button } from '../shared/Button';
 import { useToast } from '../shared/Toast';
 import type { SessionExport as SessionExportType } from '../../types';
+import { useShallow } from 'zustand/react/shallow';
 
 export const SessionExport: React.FC = () => {
   const { showToast } = useToast();
   const session = useSessionStore((state) => state.session);
-  const { maps, characters, npcTemplates, npcInstances } = useMapStore();
+  const { maps, characters, npcTemplates, npcInstances } = useMapStore(
+    useShallow((state) => ({
+      maps: state.maps,
+      characters: state.characters,
+      npcTemplates: state.npcTemplates,
+      npcInstances: state.npcInstances,
+    }))
+  );
 
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);

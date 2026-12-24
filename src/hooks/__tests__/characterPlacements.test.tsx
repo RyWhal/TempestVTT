@@ -15,6 +15,8 @@ vi.mock('../../lib/supabase', () => ({
   supabase: { from }, uploadFile: vi.fn(), deleteFile: vi.fn(), STORAGE_BUCKETS: {},
 }));
 
+vi.mock('../../lib/tokenBroadcast', () => ({ broadcastTokenMove: vi.fn(), broadcastRecordsDeleted: vi.fn() }));
+
 const character = { id: 'pc', sessionId: 'session', name: 'Kaladin', notes: 'Keep me', inventory: [{ name: 'Spear' }], positionX: 0, positionY: 0 } as Character;
 const mapA = { id: 'a', sessionId: 'session', drawingData: [], width: 500, height: 500 } as unknown as Map;
 const mapB = { ...mapA, id: 'b' };
@@ -83,6 +85,7 @@ describe('durable per-map PC placement', () => {
     const { result } = renderHook(() => useCharacters());
     await act(async () => {
       const move = result.current.moveCharacterPosition('pc', 10, 20);
+      await vi.waitFor(() => expect(upsert).toHaveBeenCalledTimes(1));
       const remove = result.current.removeCharacterFromMap('pc');
       await Promise.resolve(); await Promise.resolve();
       expect(upsert).toHaveBeenCalledTimes(1);
@@ -90,7 +93,22 @@ describe('durable per-map PC placement', () => {
       await Promise.all([move, remove]);
     });
     expect(upsert).toHaveBeenCalledTimes(2);
+    expect(rows.find((row) => row.map_id === 'a')?.is_placed).toBe(false);
     expect(useMapStore.getState().tokenPositionsByMap.a.characters.pc).toBeUndefined();
+  });
+
+  it('shows a move at once and does not save one that a newer move has overtaken', async () => {
+    const { result } = renderHook(() => useCharacters());
+    await act(async () => {
+      const moves = [
+        result.current.moveCharacterPosition('pc', 10, 20),
+        result.current.moveCharacterPosition('pc', 30, 40),
+      ];
+      expect(useMapStore.getState().tokenPositionsByMap.a.characters.pc).toEqual({ x: 30, y: 40 });
+      expect(await Promise.all(moves)).toEqual([{ success: true }, { success: true }]);
+    });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert.mock.calls[0][0]).toMatchObject({ position_x: 30, position_y: 40 });
   });
 
   it('applies remote placement and removal without moving a PC on a different active map', () => {

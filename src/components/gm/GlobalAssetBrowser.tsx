@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, X, Image as ImageIcon, User, Map as MapIcon, Loader2 } from 'lucide-react';
 import { useGlobalAssets, GlobalAsset } from '../../hooks/useGlobalAssets';
 
@@ -16,6 +17,14 @@ export const GlobalAssetBrowser: React.FC<GlobalAssetBrowserProps> = ({
   const { tokens, maps, isLoading, error, getCategories } = useGlobalAssets();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('');
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   const assets = assetType === 'token' ? tokens : maps;
   const categories = getCategories(assetType);
@@ -42,9 +51,21 @@ export const GlobalAssetBrowser: React.FC<GlobalAssetBrowserProps> = ({
     return result;
   }, [assets, selectedCategory, searchQuery]);
 
-  return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-      <div className="bg-slate-900 rounded-lg border border-slate-700 w-full max-w-4xl max-h-[85vh] flex flex-col">
+  // Rendered at the document root: the play drawer uses backdrop-filter, which
+  // makes it the containing block for `position: fixed` children and would clip
+  // this modal to the drawer's width.
+  return createPortal(
+    <div
+      className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Global ${assetType} library`}
+        className="bg-slate-900 rounded-lg border border-slate-700 w-full max-w-4xl max-h-[85vh] flex flex-col"
+        onClick={(event) => event.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-slate-700">
           <div className="flex items-center gap-3">
@@ -129,7 +150,8 @@ export const GlobalAssetBrowser: React.FC<GlobalAssetBrowserProps> = ({
           </p>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

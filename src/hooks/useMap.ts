@@ -4,8 +4,11 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useMapStore } from '../stores/mapStore';
 import { dbMapToMap, type DbMap, type Map, type FogRegion, type DrawingRegion, type MapEffectTile } from '../types';
 import { nanoid } from 'nanoid';
-import { broadcastActiveMap } from '../lib/tokenBroadcast';
-import { enqueueWrite } from '../lib/writeQueue';
+import { broadcastActiveMap, broadcastRecordsDeleted } from '../lib/tokenBroadcast';
+import { enqueueWrite, saveLatest, writeKeys } from '../lib/writeQueue';
+import { markDrawingsAdded, markDrawingsErased } from '../lib/drawingSync';
+import { useShallow } from 'zustand/react/shallow';
+import { getOwnedStoragePath } from '../lib/storagePaths';
 
 const getMapSettingsErrorMessage = (message: string, code?: string) => {
   if (
@@ -22,12 +25,21 @@ const getMapSettingsErrorMessage = (message: string, code?: string) => {
   return message;
 };
 
+/** PostgREST's code for "no such function", i.e. a migration is missing. */
+const isMissingFunctionError = (error: { code?: string }) =>
+  error.code === 'PGRST202' || error.code === '42883';
+
 export const useMap = () => {
   const session = useSessionStore((state) => state.session);
-  const { maps, activeMap, setActiveMap, addMap, updateMap, removeMap } = useMapStore();
-  const getMapById = useCallback(
-    (mapId: string) => maps.find((map) => map.id === mapId) ?? null,
-    [maps]
+  const { maps, activeMap, setActiveMap, addMap, updateMap, removeMap } = useMapStore(
+    useShallow((state) => ({
+      maps: state.maps,
+      activeMap: state.activeMap,
+      setActiveMap: state.setActiveMap,
+      addMap: state.addMap,
+      updateMap: state.updateMap,
+      removeMap: state.removeMap,
+    }))
   );
 
   /**
@@ -155,7 +167,9 @@ export const useMap = () => {
         return { success: false, error: 'Not in a session' };
       }
 
-      const map = maps.find((m) => m.id === mapId);
+      // Read the live store: a map added a moment ago (first upload, or the next
+      // map after a delete) is not in this render's `maps` closure yet.
+      const map = useMapStore.getState().maps.find((m) => m.id === mapId) ?? maps.find((m) => m.id === mapId);
       if (!map) {
         return { success: false, error: 'Map not found' };
       }
@@ -244,107 +258,109 @@ export const useMap = () => {
         };
       }
     },
-    [getMapById, updateMap]
+    [updateMap]
   );
 
   /**
    * Update fog data
    */
   const updateFogData = useCallback(
-    async (mapId: string, fogData: FogRegion[]): Promise<{ success: boolean; error?: string }> => {
-      try {
-        const { error } = await supabase
-          .from('maps')
-          .update({ fog_data: fogData })
-          .eq('id', mapId);
-
-        if (error) {
-          return { success: false, error: error.message };
-        }
-
-        updateMap(mapId, { fogData });
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
-    },
-    [getMapById, updateMap]
+    (mapId: string, fogData: FogRegion[]) =>
+      saveLatest(writeKeys.fog(mapId), {
+        current: useMapStore.getState().maps.find((map) => map.id === mapId)?.fogData ?? [],
+        next: fogData,
+        apply: (value) => updateMap(mapId, { fogData: value }),
+        persist: async (value) => {
+          const { error } = await supabase.from('maps').update({ fog_data: value }).eq('id', mapId);
+          return error?.message ?? null;
+        },
+      }),
+    [updateMap]
   );
-
-  /**
-   * Update drawing data
-   */
-  const updateDrawingData = useCallback(
-    async (
-      mapId: string,
-      drawingData: DrawingRegion[]
-    ): Promise<{ success: boolean; error?: string }> => {
-      return enqueueWrite(`drawings:${mapId}`, async () => {
-        try {
-          const { error } = await supabase
-            .from('maps')
-            .update({ drawing_data: drawingData })
-            .eq('id', mapId);
-
-          if (error) {
-            return { success: false, error: error.message };
-          }
-
-          updateMap(mapId, { drawingData });
-          return { success: true };
-        } catch (error) {
-          return {
-            success: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-          };
-        }
-      });
-    },
-    [getMapById, updateMap]
-  );
-
-  const eraseDrawingRegions = useCallback(async (mapId: string, ids: string[]) => {
-    return enqueueWrite(`drawings:${mapId}`, async () => {
-      try {
-        const { error } = await supabase.rpc('erase_map_drawings', { p_map_id: mapId, p_drawing_ids: ids });
-        if (error) return { success: false, error: error.message };
-        const map = useMapStore.getState().maps.find((item) => item.id === mapId);
-        if (map) updateMap(mapId, { drawingData: map.drawingData.filter((drawing) => !ids.includes(drawing.id)) });
-        return { success: true };
-      } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : 'Unable to erase drawings' };
-      }
-    });
-  }, [updateMap]);
 
   /**
    * Update map effect tiles
    */
-    const updateEffectData = useCallback(
-    async (mapId: string, effectData: MapEffectTile[]): Promise<{ success: boolean; error?: string }> => {
-      try {
-        const { error } = await supabase
-          .from('maps')
-          .update({ effect_data: effectData })
-          .eq('id', mapId);
+  const updateEffectData = useCallback(
+    (mapId: string, effectData: MapEffectTile[]) =>
+      saveLatest(writeKeys.effects(mapId), {
+        current: useMapStore.getState().maps.find((map) => map.id === mapId)?.effectData ?? [],
+        next: effectData,
+        apply: (value) => updateMap(mapId, { effectData: value }),
+        persist: async (value) => {
+          const { error } = await supabase.from('maps').update({ effect_data: value }).eq('id', mapId);
+          return error?.message ?? null;
+        },
+      }),
+    [updateMap]
+  );
 
-        if (error) {
-          return { success: false, error: error.message };
+  /**
+   * Add one drawing. Only the new stroke is sent, so two people drawing at the
+   * same moment both keep their lines.
+   */
+  const addDrawing = useCallback(
+    async (mapId: string, drawing: DrawingRegion): Promise<{ success: boolean; error?: string }> => {
+      const settle = markDrawingsAdded([drawing.id]);
+      useMapStore.getState().addDrawingRegion(mapId, drawing);
+
+      const result = await enqueueWrite(writeKeys.drawings(mapId), async () => {
+        try {
+          const { error } = await supabase.rpc('append_map_drawing', {
+            p_map_id: mapId,
+            p_drawing: drawing,
+          });
+          if (!error) return { success: true };
+          if (!isMissingFunctionError(error)) return { success: false, error: error.message };
+
+          // Migration 021 has not been applied: read the latest list right
+          // before writing, which narrows the race without closing it.
+          const latest = await supabase.from('maps').select('drawing_data').eq('id', mapId).single();
+          if (latest.error) return { success: false, error: latest.error.message };
+          const saved = (latest.data as Pick<DbMap, 'drawing_data'>).drawing_data ?? [];
+          const { error: updateError } = await supabase
+            .from('maps')
+            .update({ drawing_data: [...saved.filter((item) => item.id !== drawing.id), drawing] })
+            .eq('id', mapId);
+          return updateError ? { success: false, error: updateError.message } : { success: true };
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : 'Unable to save drawing' };
         }
+      });
 
-        updateMap(mapId, { effectData });
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      settle(result.success);
+      if (!result.success) useMapStore.getState().removeDrawingRegion(mapId, drawing.id);
+      return result;
     },
-    [getMapById, updateMap]
+    []
+  );
+
+  const eraseDrawingRegions = useCallback(
+    async (mapId: string, ids: string[]): Promise<{ success: boolean; error?: string }> => {
+      const settle = markDrawingsErased(ids);
+      const drawingsNow = () =>
+        useMapStore.getState().maps.find((map) => map.id === mapId)?.drawingData ?? [];
+      const removed = drawingsNow().filter((drawing) => ids.includes(drawing.id));
+      updateMap(mapId, { drawingData: drawingsNow().filter((drawing) => !ids.includes(drawing.id)) });
+
+      const result = await enqueueWrite(writeKeys.drawings(mapId), async () => {
+        try {
+          const { error } = await supabase.rpc('erase_map_drawings', { p_map_id: mapId, p_drawing_ids: ids });
+          return error ? { success: false, error: error.message } : { success: true };
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : 'Unable to erase drawings' };
+        }
+      });
+
+      settle(result.success);
+      if (!result.success) {
+        const current = drawingsNow();
+        const missing = removed.filter((drawing) => !current.some((item) => item.id === drawing.id));
+        updateMap(mapId, { drawingData: [...missing, ...current] });
+      }
+      return result;
+    },
+    [updateMap]
   );
 
   /**
@@ -365,11 +381,15 @@ export const useMap = () => {
           return { success: false, error: error.message };
         }
 
-        // Delete storage file
-        const storagePath = map.imageUrl.split('/').slice(-2).join('/');
-        await deleteFile(STORAGE_BUCKETS.MAPS, storagePath);
+        // Delete the image only if this session uploaded it. Maps added from the
+        // global library share one file with the library and every other table.
+        const storagePath = getOwnedStoragePath(STORAGE_BUCKETS.MAPS, map.imageUrl, `${map.sessionId}/`);
+        if (storagePath) {
+          await deleteFile(STORAGE_BUCKETS.MAPS, storagePath);
+        }
 
         removeMap(mapId);
+        void broadcastRecordsDeleted({ sessionId: map.sessionId, kind: 'map', ids: [mapId] });
 
         // If this was the active map, clear active or set to first available
         if (activeMap?.id === mapId) {
@@ -400,7 +420,7 @@ export const useMap = () => {
     setMapActive,
     updateMapSettings,
     updateFogData,
-    updateDrawingData,
+    addDrawing,
     eraseDrawingRegions,
     updateEffectData,
     deleteMap,

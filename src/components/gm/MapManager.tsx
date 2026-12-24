@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Upload,
   Trash2,
@@ -17,7 +17,9 @@ import {
 import { Button } from '../shared/Button';
 import { Input } from '../shared/Input';
 import { useToast } from '../shared/Toast';
-import { validateMapUpload, getImageDimensions } from '../../lib/validation';
+import { prepareMapImage } from '../../lib/mapImage';
+import { formatGridColor, parseGridColor } from '../../lib/gridColor';
+import { useMapStore } from '../../stores/mapStore';
 import { GlobalAssetBrowser } from './GlobalAssetBrowser';
 import type { TokenSize } from '../../types';
 import type { GlobalAsset } from '../../hooks/useGlobalAssets';
@@ -47,35 +49,27 @@ export const MapManager: React.FC = () => {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Clear the input straight away: otherwise picking the same file again after
+    // a failed validation or a cancelled name prompt fires no change event.
+    e.target.value = '';
     if (!file) return;
 
-    // Validate
-    const validation = await validateMapUpload(file);
-    if (!validation.valid) {
-      showToast(validation.error || 'Invalid file', 'error');
+    setIsUploading(true);
+    const prepared = await prepareMapImage(file);
+    if ('error' in prepared) {
+      setIsUploading(false);
+      showToast(prepared.error, 'error');
       return;
     }
-
-    // Get dimensions
-    const dimensions = await getImageDimensions(file);
-
-    // Prompt for name
-    const name = prompt('Map name:', file.name.replace(/\.[^/.]+$/, ''));
-    if (!name) return;
-
-    setIsUploading(true);
-    const result = await uploadMap(file, name, dimensions.width, dimensions.height);
+    const name = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'New map';
+    const result = await uploadMap(prepared.file, name, prepared.width, prepared.height);
     setIsUploading(false);
 
-    if (result.success) {
-      showToast('Map uploaded successfully', 'success');
+    if (result.success && result.map) {
+      showToast('Map uploaded. Name it and line up the grid below.', 'success');
+      setEditingMapId(result.map.id);
     } else {
       showToast(result.error || 'Failed to upload map', 'error');
-    }
-
-    // Reset input
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
     }
   };
 
@@ -110,8 +104,8 @@ export const MapManager: React.FC = () => {
     }
   };
 
-  const handleDelete = async (mapId: string) => {
-    if (!confirm('Are you sure you want to delete this map?')) return;
+  const handleDelete = async (mapId: string, name: string) => {
+    if (!confirm(`Delete ${name} for good? Its fog, drawings and NPCs go too.`)) return;
 
     const result = await deleteMap(mapId);
     if (result.success) {
@@ -150,8 +144,8 @@ export const MapManager: React.FC = () => {
             Upload
           </Button>
         </div>
-        <p className="text-xs text-slate-500 text-center">
-          Browse global library or upload custom (PNG, JPG, WEBP)
+        <p className="text-xs text-slate-400 text-center">
+          Pick one from the library or upload your own (PNG, JPG, WEBP)
         </p>
       </div>
 
@@ -181,7 +175,9 @@ export const MapManager: React.FC = () => {
                   <div className="w-12 h-12 rounded bg-slate-700 overflow-hidden flex-shrink-0">
                     <img
                       src={map.imageUrl}
-                      alt={map.name}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   </div>
@@ -191,23 +187,20 @@ export const MapManager: React.FC = () => {
                     <h4 className="font-medium text-slate-200 truncate">
                       {map.name}
                     </h4>
-                    <p className="text-xs text-slate-400">
-                      {map.width}x{map.height}
+                    <p className="truncate text-xs text-slate-400">
+                      {isActive ? <span className="text-green-400">On the table</span> : `${map.width}x${map.height}`}
                     </p>
                   </div>
 
                   {/* Actions */}
                   <div className="flex items-center gap-1">
-                    {isActive ? (
-                      <span className="px-2 py-1 bg-green-600/20 text-green-400 rounded text-xs">
-                        Active
-                      </span>
-                    ) : (
+                    {!isActive && (
                       <Button
                         variant="ghost"
                         size="sm"
                         onClick={() => handleSetActive(map.id)}
                         aria-label={`Activate ${map.name}`}
+                        title="Put this map on the table"
                       >
                         <Check className="w-4 h-4" />
                       </Button>
@@ -225,7 +218,7 @@ export const MapManager: React.FC = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => handleDelete(map.id)}
+                      onClick={() => handleDelete(map.id, map.name)}
                       aria-label={`Delete ${map.name}`}
                     >
                       <Trash2 className="w-4 h-4 text-red-400" />
@@ -236,7 +229,9 @@ export const MapManager: React.FC = () => {
                 {/* Settings panel */}
                 {isEditing && (
                   <MapSettings
+                    key={map.id}
                     map={map}
+                    isActive={isActive}
                     onUpdate={updateMapSettings}
                     onClose={() => setEditingMapId(null)}
                   />
@@ -272,10 +267,38 @@ interface MapSettingsData {
   fogEnabled: boolean;
   fogDefaultState: 'fogged' | 'revealed';
   showPlayerTokens: boolean;
+  effectsEnabled: boolean;
+  width: number;
 }
+
+const MIN_CELL = 5;
+const MAX_CELL = 1000;
+
+/** A whole number that may be empty or half typed while someone edits it. */
+const NumberField: React.FC<{
+  label: string; value: number; min?: number; max?: number; onChange: (value: number) => void;
+}> = ({ label, value, min = -MAX_CELL, max = MAX_CELL, onChange }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <Input
+      label={label}
+      type="number"
+      min={min}
+      max={max}
+      value={draft ?? String(value)}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        const next = Math.round(Number(event.target.value));
+        if (event.target.value !== '' && next >= min && next <= max) onChange(next);
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  );
+};
 
 interface MapSettingsProps {
   map: MapSettingsData;
+  isActive: boolean;
   onUpdate: (
     mapId: string,
     settings: Partial<MapSettingsData>
@@ -283,7 +306,7 @@ interface MapSettingsProps {
   onClose: () => void;
 }
 
-const MapSettings: React.FC<MapSettingsProps> = ({ map, onUpdate, onClose }) => {
+const MapSettings: React.FC<MapSettingsProps> = ({ map, isActive, onUpdate, onClose }) => {
   const { showToast } = useToast();
   const [settings, setSettings] = useState({
     name: map.name,
@@ -297,7 +320,42 @@ const MapSettings: React.FC<MapSettingsProps> = ({ map, onUpdate, onClose }) => 
     fogEnabled: map.fogEnabled,
     fogDefaultState: map.fogDefaultState,
     showPlayerTokens: map.showPlayerTokens,
+    effectsEnabled: map.effectsEnabled,
   });
+  const [isSaving, setIsSaving] = useState(false);
+  const gridColor = parseGridColor(settings.gridColor);
+
+  // On the map in play, show the grid moving while it is being lined up. Only
+  // this screen changes until Save; closing without saving puts it back.
+  const original = useRef(map);
+  const wasSaved = useRef(false);
+  useEffect(() => {
+    if (!isActive) return;
+    useMapStore.getState().updateMap(original.current.id, {
+      gridEnabled: settings.gridEnabled,
+      gridOffsetX: settings.gridOffsetX,
+      gridOffsetY: settings.gridOffsetY,
+      gridCellSize: settings.gridCellSize,
+      gridColor: settings.gridColor,
+      tokenSizeOverrideEnabled: settings.tokenSizeOverrideEnabled,
+      mediumTokenSizePx: settings.mediumTokenSizePx,
+    });
+  }, [isActive, settings]);
+  useEffect(() => {
+    const before = original.current;
+    return () => {
+      if (!isActive || wasSaved.current) return;
+      useMapStore.getState().updateMap(before.id, {
+        gridEnabled: before.gridEnabled,
+        gridOffsetX: before.gridOffsetX,
+        gridOffsetY: before.gridOffsetY,
+        gridCellSize: before.gridCellSize,
+        gridColor: before.gridColor,
+        tokenSizeOverrideEnabled: before.tokenSizeOverrideEnabled,
+        mediumTokenSizePx: before.mediumTokenSizePx,
+      });
+    };
+  }, [isActive]);
 
   const previewGridReferenceSize =
     Number.isFinite(settings.gridCellSize) && settings.gridCellSize > 0
@@ -325,8 +383,11 @@ const MapSettings: React.FC<MapSettingsProps> = ({ map, onUpdate, onClose }) => 
   });
 
   const handleSave = async () => {
-    const result = await onUpdate(map.id, settings);
+    setIsSaving(true);
+    const result = await onUpdate(map.id, { ...settings, name: settings.name.trim() || map.name });
+    setIsSaving(false);
     if (result.success) {
+      wasSaved.current = true;
       showToast('Settings saved', 'success');
       onClose();
     } else {
@@ -358,40 +419,51 @@ const MapSettings: React.FC<MapSettingsProps> = ({ map, onUpdate, onClose }) => 
         {settings.gridEnabled && (
           <div className="pl-6 space-y-2">
             <div className="grid grid-cols-2 gap-2">
-              <Input
-                label="Cell Size (px)"
-                type="number"
+              <NumberField
+                label="Cell size (px)"
                 value={settings.gridCellSize}
-                onChange={(e) =>
-                  setSettings((s) => ({
-                    ...s,
-                    gridCellSize: parseInt(e.target.value) || 50,
-                  }))
-                }
+                min={MIN_CELL}
+                onChange={(gridCellSize) => setSettings((s) => ({ ...s, gridCellSize }))}
               />
-              <Input
-                label="Offset X"
-                type="number"
+              <NumberField
+                label="Squares across"
+                value={Math.max(1, Math.round(map.width / settings.gridCellSize))}
+                min={1}
+                max={Math.floor(map.width / MIN_CELL)}
+                onChange={(count) => setSettings((s) => ({
+                  ...s, gridCellSize: Math.max(MIN_CELL, Math.min(MAX_CELL, Math.round(map.width / count))),
+                }))}
+              />
+              <NumberField
+                label="Shift right"
                 value={settings.gridOffsetX}
-                onChange={(e) =>
-                  setSettings((s) => ({
-                    ...s,
-                    gridOffsetX: parseInt(e.target.value) || 0,
-                  }))
-                }
+                onChange={(gridOffsetX) => setSettings((s) => ({ ...s, gridOffsetX }))}
+              />
+              <NumberField
+                label="Shift down"
+                value={settings.gridOffsetY}
+                onChange={(gridOffsetY) => setSettings((s) => ({ ...s, gridOffsetY }))}
               />
             </div>
-            <Input
-              label="Offset Y"
-              type="number"
-              value={settings.gridOffsetY}
-              onChange={(e) =>
-                setSettings((s) => ({
-                  ...s,
-                  gridOffsetY: parseInt(e.target.value) || 0,
-                }))
-              }
-            />
+            <div className="flex items-center gap-3 text-sm text-slate-300">
+              <input
+                type="color"
+                aria-label="Grid colour"
+                value={gridColor.hex}
+                onChange={(e) => setSettings((s) => ({ ...s, gridColor: formatGridColor(e.target.value, gridColor.opacity) }))}
+                className="h-8 w-10 shrink-0 cursor-pointer rounded border border-slate-600 bg-slate-800"
+              />
+              <input
+                type="range"
+                aria-label="Grid line strength"
+                min={5}
+                max={100}
+                value={Math.round(gridColor.opacity * 100)}
+                onChange={(e) => setSettings((s) => ({ ...s, gridColor: formatGridColor(gridColor.hex, Number(e.target.value) / 100) }))}
+                className="min-w-0 flex-1 accent-tempest-400"
+              />
+            </div>
+            {isActive && <p className="text-xs text-slate-400">You see changes on the map right away. Players see them when you save.</p>}
           </div>
         )}
 
@@ -547,13 +619,25 @@ const MapSettings: React.FC<MapSettingsProps> = ({ map, onUpdate, onClose }) => 
           Show Player Tokens
         </label>
 
+        <label className="flex items-center gap-2 text-sm text-slate-300">
+          <input
+            type="checkbox"
+            checked={settings.effectsEnabled}
+            onChange={(e) =>
+              setSettings((s) => ({ ...s, effectsEnabled: e.target.checked }))
+            }
+            className="rounded border-slate-600 bg-slate-800"
+          />
+          Show Effects (fire, water and so on)
+        </label>
+
       </div>
 
       <div className="flex gap-2 pt-2">
         <Button variant="ghost" onClick={onClose} className="flex-1">
           Cancel
         </Button>
-        <Button variant="primary" onClick={handleSave} className="flex-1">
+        <Button variant="primary" onClick={handleSave} isLoading={isSaving} className="flex-1">
           Save
         </Button>
       </div>

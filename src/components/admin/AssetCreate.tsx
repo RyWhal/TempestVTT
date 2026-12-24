@@ -7,6 +7,7 @@ import { Card, CardHeader, CardTitle } from '../shared/Card';
 import { useToast } from '../shared/Toast';
 import { useAdmin } from '../../hooks/useAdmin';
 import { uploadFile, STORAGE_BUCKETS } from '../../lib/supabase';
+import { ensureSignedIn } from '../../lib/membership';
 import { validateMapUpload, validateTokenUpload, getImageDimensions } from '../../lib/validation';
 import { nanoid } from 'nanoid';
 
@@ -38,6 +39,8 @@ export const AssetCreate: React.FC = () => {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
+    // Clear the input so the same file can be picked again after a rejection.
+    e.target.value = '';
     if (!selectedFile) return;
 
     // Validate based on type
@@ -98,6 +101,7 @@ export const AssetCreate: React.FC = () => {
       const bucket = assetType === 'map' ? STORAGE_BUCKETS.MAPS : STORAGE_BUCKETS.TOKENS;
       const storagePath = `global/${fileId}.${extension}`;
 
+      await ensureSignedIn();
       const uploadResult = await uploadFile(bucket, storagePath, file!);
       if ('error' in uploadResult) {
         showToast(uploadResult.error, 'error');

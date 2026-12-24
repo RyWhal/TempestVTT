@@ -1,12 +1,15 @@
 import React, { Suspense, lazy, useEffect, useRef } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { ToastProvider } from './components/shared/Toast';
+import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { Home } from './components/session/Home';
 import { LegacyRouteAlias } from './components/session/LegacyRouteAlias';
 import { useSessionStore } from './stores/sessionStore';
 import { useSession } from './hooks/useSession';
+import { enterTable } from './lib/membership';
 import { useRealtime } from './hooks/useRealtime';
 import { supabase } from './lib/supabase';
+import { useSyncReducedMotionAttribute } from './hooks/useReducedMotion';
 
 const SessionCreate = lazy(async () => {
   const module = await import('./components/session/SessionCreate');
@@ -45,8 +48,9 @@ const AssetCreate = lazy(async () => {
 
 const RouteLoadingFallback: React.FC = () => (
   <main className="tempest-shell flex min-h-screen items-center justify-center px-4 py-10">
-    <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3 text-sm text-slate-300">
-      Loading Tempest Table...
+    <div role="status" className="flex flex-col items-center gap-3 text-center">
+      <img src="/favicon.svg" alt="" className="h-12 w-12 animate-soft-pulse" />
+      <p className="text-xs uppercase tracking-[0.2em] text-tempest-300">Loading Tempest Table…</p>
     </div>
   </main>
 );
@@ -67,6 +71,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 const AppContent: React.FC = () => {
   // Set up realtime subscriptions when in a session
   useRealtime();
+  useSyncReducedMotionAttribute();
   const { joinSession, loadSessionData } = useSession();
   const session = useSessionStore((state) => state.session);
   const currentUser = useSessionStore((state) => state.currentUser);
@@ -108,6 +113,9 @@ const AppContent: React.FC = () => {
         return;
       }
 
+      // Before anything is read: the table may only answer to its members.
+      if (session.code) await enterTable(session.code, currentUser.username);
+
       const { data: liveSession, error } = await supabase
         .from('sessions')
         .select('id')
@@ -122,9 +130,13 @@ const AppContent: React.FC = () => {
       if (!liveSession) {
         if (session.code) {
           lastHydratedSessionId.current = null;
-          await joinSession(session.code, currentUser.username, {
+          const result = await joinSession(session.code, currentUser.username, {
             hydrateSession: true,
           });
+          if (result.success || result.error !== 'Session not found') return;
+          // The table was deleted while this page was away.
+          clearSession();
+          setCurrentUser(null);
           return;
         }
 
@@ -186,9 +198,11 @@ const AppContent: React.FC = () => {
 
 const App: React.FC = () => {
   return (
-    <ToastProvider>
-      <AppContent />
-    </ToastProvider>
+    <ErrorBoundary label="Tempest Table" className="min-h-screen" offerReload>
+      <ToastProvider>
+        <AppContent />
+      </ToastProvider>
+    </ErrorBoundary>
   );
 };
 

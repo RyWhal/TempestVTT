@@ -1,5 +1,7 @@
 import { useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { createTable, ensureSignedIn, enterTable, leaveTable } from '../lib/membership';
+import { canSeeRoll, visibleRollsFilter } from '../lib/rollVisibility';
 import { generateSessionCode } from '../lib/sessionCode';
 import { useSessionStore } from '../stores/sessionStore';
 import { useMapStore } from '../stores/mapStore';
@@ -29,6 +31,8 @@ import {
   type DbInitiativeRollLog,
   type Session,
 } from '../types';
+import { useShallow } from 'zustand/react/shallow';
+import { broadcastRecordsDeleted } from '../lib/tokenBroadcast';
 
 const inFlightSessionLoads = new Map<string, Promise<void>>();
 const pendingSessionReloads = new Set<string>();
@@ -85,7 +89,17 @@ export const useSession = () => {
     setCurrentUser,
     setPlayers,
     clearSession,
-  } = useSessionStore();
+  } = useSessionStore(
+    useShallow((state) => ({
+      session: state.session,
+      currentUser: state.currentUser,
+      setSession: state.setSession,
+      updateSession: state.updateSession,
+      setCurrentUser: state.setCurrentUser,
+      setPlayers: state.setPlayers,
+      clearSession: state.clearSession,
+    }))
+  );
 
   const {
     setMaps,
@@ -94,10 +108,31 @@ export const useSession = () => {
     setNPCTemplates,
     setNPCInstances,
     clearMapState,
-  } = useMapStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      setMaps: state.setMaps,
+      setActiveMap: state.setActiveMap,
+      setCharacters: state.setCharacters,
+      setNPCTemplates: state.setNPCTemplates,
+      setNPCInstances: state.setNPCInstances,
+      clearMapState: state.clearMapState,
+    }))
+  );
 
-  const { setMessages, setDiceRolls, clearChatState } = useChatStore();
-  const { setEntries, setRollLogs, clearInitiativeState } = useInitiativeStore();
+  const { setMessages, setDiceRolls, clearChatState } = useChatStore(
+    useShallow((state) => ({
+      setMessages: state.setMessages,
+      setDiceRolls: state.setDiceRolls,
+      clearChatState: state.clearChatState,
+    }))
+  );
+  const { setEntries, setRollLogs, clearInitiativeState } = useInitiativeStore(
+    useShallow((state) => ({
+      setEntries: state.setEntries,
+      setRollLogs: state.setRollLogs,
+      clearInitiativeState: state.clearInitiativeState,
+    }))
+  );
 
   const createSession = useCallback(
     async (
@@ -113,6 +148,21 @@ export const useSession = () => {
     }> => {
       try {
         const activateSession = options?.activateSession ?? true;
+        // A failed sign-in only matters if the table then can't be reached.
+        const problem = await ensureSignedIn();
+        const made = problem ? null : await createTable(sessionName, username);
+        if (made) {
+          if ('error' in made) return { success: false, error: made.error };
+          const session = dbSessionToSession(made.session);
+          const creator = { username, characterId: null, isGm: true };
+          if (activateSession) {
+            setSession(session);
+            setCurrentUser(creator);
+          }
+          return { success: true, code: session.code, session, currentUser: creator };
+        }
+
+        // No create_table yet (migration 021), or nobody is signed in.
         let code = generateSessionCode();
         let attempts = 0;
         while (attempts < 5) {
@@ -138,7 +188,7 @@ export const useSession = () => {
           .single();
 
         if (sessionError || !sessionData) {
-          return { success: false, error: sessionError?.message || 'Failed to create session' };
+          return { success: false, error: problem || sessionError?.message || 'Failed to create session' };
         }
 
         const newSession = dbSessionToSession(sessionData as DbSession);
@@ -184,6 +234,7 @@ export const useSession = () => {
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         const hydrateSession = options?.hydrateSession ?? true;
+        const problem = await enterTable(code, username);
         const { data: sessionData, error: sessionError } = await supabase
           .from('sessions')
           .select('*')
@@ -191,14 +242,14 @@ export const useSession = () => {
           .single();
 
         if (sessionError || !sessionData) {
-          return { success: false, error: 'Session not found' };
+          return { success: false, error: problem || 'Session not found' };
         }
 
         const joinedSession = dbSessionToSession(sessionData as DbSession);
 
         const { data: existingPlayer } = await supabase
           .from('session_players')
-          .select('id, is_gm, character_id')
+          .select('id, character_id')
           .eq('session_id', joinedSession.id)
           .eq('username', username)
           .single();
@@ -222,8 +273,16 @@ export const useSession = () => {
           }
         }
 
+        // Coming from another table: its map, chat and initiative stay behind.
+        if (useSessionStore.getState().session?.id !== joinedSession.id) {
+          clearMapState();
+          clearChatState();
+          clearInitiativeState();
+        }
         setSession(joinedSession);
-        const isGm = existingPlayer?.is_gm ?? joinedSession.currentGmUsername === username;
+        // The seat on the session decides, not the player row: the row of a GM
+        // who was replaced while away can still carry the old flag.
+        const isGm = joinedSession.currentGmUsername === username;
         setCurrentUser({
           username,
           characterId: existingPlayer?.character_id ?? null,
@@ -242,33 +301,40 @@ export const useSession = () => {
         };
       }
     },
-    [setSession, setCurrentUser]
+    [setSession, setCurrentUser, clearMapState, clearChatState, clearInitiativeState]
   );
 
   const loadSessionData = useCallback(
     async (sessionId: string) => {
       await runDedupedSessionLoad(`core:${sessionId}`, async () => {
         try {
-          const { data: mapsData } = await supabase
-            .from('maps')
-            .select('*')
-            .eq('session_id', sessionId)
-            .order('sort_order', { ascending: true });
+          // Fetch both before touching any store. supabase-js reports failures
+          // in `error` rather than throwing, and this runs on every reconnect,
+          // exactly when the network is flaky: a failed query must not be read
+          // as "this table has no maps" and blank the board.
+          const [mapsResult, sessionResult] = await Promise.all([
+            supabase
+              .from('maps')
+              .select('*')
+              .eq('session_id', sessionId)
+              .order('sort_order', { ascending: true }),
+            supabase.from('sessions').select('*').eq('id', sessionId).single(),
+          ]);
+          if (mapsResult.error) throw new Error(`maps: ${mapsResult.error.message}`);
+          if (sessionResult.error) throw new Error(`session: ${sessionResult.error.message}`);
 
+          const mapsData = mapsResult.data;
+          const sessionData = sessionResult.data;
           const uploadedMaps = ((mapsData as DbMap[] | null) ?? []).map(dbMapToMap);
           setMaps(uploadedMaps);
 
-          const { data: sessionData } = await supabase
-            .from('sessions')
-            .select('*')
-            .eq('id', sessionId)
-            .single();
           const uploadedSession =
             sessionData && 'id' in sessionData
               ? dbSessionToSession(sessionData as DbSession)
               : null;
           if (uploadedSession) {
             updateSession(uploadedSession);
+            useSessionStore.getState().reconcileGmRole();
           }
 
           const uploadedActiveMapId =
@@ -276,46 +342,46 @@ export const useSession = () => {
           const uploadedActiveMap = uploadedActiveMapId
             ? uploadedMaps.find((map) => map.id === uploadedActiveMapId) ?? null
             : null;
-          setActiveMap(uploadedActiveMap);
-
-          const { data: charactersData } = await supabase
-            .from('characters')
-            .select('*')
-            .eq('session_id', sessionId);
-
-          if (charactersData) {
-            setCharacters((charactersData as DbCharacter[]).map(dbCharacterToCharacter));
-          }
-
-          const uploadedMapIds = uploadedMaps.map((map) => map.id);
-          if (uploadedMapIds.length > 0) {
-            const placements = await supabase.from('character_map_placements')
-              .select('session_id,map_id,character_id,position_x,position_y,is_placed')
-              .eq('session_id', sessionId);
-            if (placements.error) {
-              console.error('Unable to load PC placements. Apply migration 016.', placements.error.message);
-            } else {
-              hydrateCharacterPlacements((placements.data ?? []) as CharacterPlacement[]);
-            }
-            const { data: instancesData } = await supabase
-              .from('npc_instances')
-              .select('*')
-              .in('map_id', uploadedMapIds);
-
-            if (instancesData) {
-              setNPCInstances((instancesData as DbNPCInstance[]).map(dbNPCInstanceToNPCInstance));
-            }
+          // Activating a map clears the selection and refits the view. On a
+          // resync where the active map has not changed, refresh its contents
+          // in place so a reconnect does not throw away the user's zoom and pan.
+          const currentActiveMapId = useMapStore.getState().activeMap?.id ?? null;
+          if (uploadedActiveMap && uploadedActiveMap.id === currentActiveMapId) {
+            useMapStore.getState().updateMap(uploadedActiveMap.id, uploadedActiveMap);
           } else {
-            setNPCInstances([]);
+            setActiveMap(uploadedActiveMap);
           }
 
-          const { data: playersData } = await supabase
-            .from('session_players')
-            .select('*')
-            .eq('session_id', sessionId);
+          // Independent of each other, so one round trip instead of four. A
+          // failed one keeps what is on screen and is reported, not hidden.
+          const uploadedMapIds = uploadedMaps.map((map) => map.id);
+          const [characters, placements, npcs, players] = await Promise.all([
+            supabase.from('characters').select('*').eq('session_id', sessionId),
+            supabase.from('character_map_placements')
+              .select('session_id,map_id,character_id,position_x,position_y,is_placed')
+              .eq('session_id', sessionId),
+            uploadedMapIds.length > 0
+              ? supabase.from('npc_instances').select('*').in('map_id', uploadedMapIds)
+              : Promise.resolve({ data: [], error: null }),
+            supabase.from('session_players').select('*').eq('session_id', sessionId),
+          ]);
 
-          if (playersData) {
-            setPlayers((playersData as DbSessionPlayer[]).map(dbSessionPlayerToSessionPlayer));
+          if (characters.data) {
+            setCharacters((characters.data as DbCharacter[]).map(dbCharacterToCharacter));
+          }
+          if (placements.error) {
+            console.error('Unable to load PC placements. Apply migration 016.', placements.error.message);
+          } else {
+            hydrateCharacterPlacements((placements.data ?? []) as CharacterPlacement[]);
+          }
+          if (npcs.data) {
+            setNPCInstances((npcs.data as DbNPCInstance[]).map(dbNPCInstanceToNPCInstance));
+          }
+          if (players.data) {
+            setPlayers((players.data as DbSessionPlayer[]).map(dbSessionPlayerToSessionPlayer));
+          }
+          for (const [table, result] of Object.entries({ characters, npcs, players })) {
+            if (result.error) console.error(`Unable to load ${table}:`, result.error.message);
           }
         } catch (error) {
           console.error('Error loading session data:', error);
@@ -371,6 +437,7 @@ export const useSession = () => {
               .from('dice_rolls')
               .select('*')
               .eq('session_id', sessionId)
+              .or(visibleRollsFilter(useSessionStore.getState().currentUser))
               .order('created_at', { ascending: false })
               .limit(50),
           ]);
@@ -382,7 +449,11 @@ export const useSession = () => {
           }
 
           if (rollsResult.data) {
-            setDiceRolls((rollsResult.data as DbDiceRoll[]).map(dbDiceRollToDiceRoll).reverse());
+            const viewer = useSessionStore.getState().currentUser;
+            setDiceRolls(
+              (rollsResult.data as DbDiceRoll[]).map(dbDiceRollToDiceRoll)
+                .filter((roll) => canSeeRoll(roll, viewer)).reverse()
+            );
           }
         } catch (error) {
           console.error('Error loading chat data:', error);
@@ -458,6 +529,13 @@ export const useSession = () => {
         return { success: false, error: error.message };
       }
 
+      // One GM at a time: clear the flag on whoever held the seat before.
+      await supabase
+        .from('session_players')
+        .update({ is_gm: false })
+        .eq('session_id', session.id)
+        .eq('is_gm', true)
+        .neq('username', currentUser.username);
       await supabase
         .from('session_players')
         .update({ is_gm: true })
@@ -515,17 +593,26 @@ export const useSession = () => {
 
   const leaveSession = useCallback(async () => {
     if (session && currentUser) {
-      await supabase
+      const { data: left } = await supabase
         .from('session_players')
         .delete()
         .eq('session_id', session.id)
-        .eq('username', currentUser.username);
+        .eq('username', currentUser.username)
+        .select('id');
+      if (left?.length) {
+        await broadcastRecordsDeleted({
+          sessionId: session.id, kind: 'player', ids: left.map(({ id }) => id as string),
+        });
+      }
 
       if (currentUser.isGm) {
+        // Only vacate the GM seat if it is still ours; someone else may have
+        // claimed it since this client last heard.
         await supabase
           .from('sessions')
           .update({ current_gm_username: null })
-          .eq('id', session.id);
+          .eq('id', session.id)
+          .eq('current_gm_username', currentUser.username);
       }
 
       await supabase
@@ -533,6 +620,8 @@ export const useSession = () => {
         .update({ is_claimed: false, claimed_by_username: null })
         .eq('session_id', session.id)
         .eq('claimed_by_username', currentUser.username);
+      // Last: from here on the table no longer answers to this browser.
+      await leaveTable(session.id, currentUser.username);
     }
 
     clearSession();

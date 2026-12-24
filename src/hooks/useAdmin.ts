@@ -41,29 +41,107 @@ export interface GlobalAsset {
 
 type RpcError = { message?: string };
 
+type AdminResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+type DbGlobalAsset = {
+  id: string;
+  asset_type: 'token' | 'map';
+  name: string;
+  description: string | null;
+  image_url: string;
+  default_size: string | null;
+  category: string | null;
+  width: number | null;
+  height: number | null;
+  tags: string[] | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+type DbAdminSessionPlayer = {
+  id: string;
+  session_id: string;
+  username: string;
+  character_id: string | null;
+  is_gm: boolean;
+  initiative_modifier: number | null;
+  last_seen: string;
+};
+
+type DbAdminLog = {
+  id: string;
+  action: string;
+  details: Record<string, unknown>;
+  ip_address: string | null;
+  created_at: string;
+};
+
+const SESSION_EXPIRED = 'Session expired';
+
 const getRpcErrorMessage = (error: RpcError | null, fallback: string): string => {
   if (!error?.message) return fallback;
   if (error.message.toLowerCase().includes('invalid or expired')) {
-    return 'Session expired';
+    return SESSION_EXPIRED;
   }
   return error.message;
 };
+
+const dbGlobalAssetToGlobalAsset = (asset: DbGlobalAsset): GlobalAsset => ({
+  id: asset.id,
+  assetType: asset.asset_type,
+  name: asset.name,
+  description: asset.description ?? '',
+  imageUrl: asset.image_url,
+  defaultSize: asset.default_size ?? undefined,
+  category: asset.category ?? undefined,
+  width: asset.width ?? undefined,
+  height: asset.height ?? undefined,
+  tags: asset.tags || [],
+  isActive: asset.is_active,
+  createdAt: asset.created_at,
+  updatedAt: asset.updated_at,
+});
 
 export const useAdmin = () => {
   const { sessionToken, setSessionToken, updateActivity, logout } = useAdminStore();
   const [isLoading, setIsLoading] = useState(false);
 
-  const ensureActiveSession = useCallback((): { ok: true; token: string } | { ok: false; error: string } => {
-    if (!sessionToken) {
-      return { ok: false, error: 'Session expired' };
-    }
+  /**
+   * Every admin action is a single RPC that validates the token, performs the
+   * work and writes the audit log inside the database (migration 020). Nothing
+   * here reads or writes admin-only data with the anon key directly.
+   */
+  const callAdminRpc = useCallback(
+    async <T,>(
+      fn: string,
+      args: Record<string, unknown>,
+      fallbackError: string
+    ): Promise<AdminResult<T>> => {
+      if (!sessionToken) {
+        return { ok: false, error: SESSION_EXPIRED };
+      }
 
-    return { ok: true, token: sessionToken };
-  }, [sessionToken]);
+      try {
+        const { data, error } = await supabase.rpc(fn, { p_token: sessionToken, ...args });
 
-  const invalidateSession = useCallback(() => {
-    logout();
-  }, [logout]);
+        if (error) {
+          const message = getRpcErrorMessage(error, fallbackError);
+          if (message === SESSION_EXPIRED) logout();
+          return { ok: false, error: message };
+        }
+
+        updateActivity();
+        return { ok: true, data: data as T };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+    [sessionToken, logout, updateActivity]
+  );
 
   const login = useCallback(
     async (password: string): Promise<{ success: boolean; error?: string }> => {
@@ -75,24 +153,22 @@ export const useAdmin = () => {
         });
 
         if (error) {
-          setIsLoading(false);
           return { success: false, error: getRpcErrorMessage(error, 'Failed to verify password') };
         }
 
         if (!data || typeof data !== 'string') {
-          setIsLoading(false);
           return { success: false, error: 'Invalid password' };
         }
 
         setSessionToken(data);
-        setIsLoading(false);
         return { success: true };
       } catch (error) {
-        setIsLoading(false);
         return {
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error',
         };
+      } finally {
+        setIsLoading(false);
       }
     },
     [setSessionToken]
@@ -103,147 +179,75 @@ export const useAdmin = () => {
       currentPassword: string,
       newPassword: string
     ): Promise<{ success: boolean; error?: string }> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) {
-        return { success: false, error: validation.error };
-      }
+      const result = await callAdminRpc<boolean>(
+        'app_admin_change_password',
+        { p_current_password: currentPassword, p_new_password: newPassword },
+        'Failed to change password'
+      );
 
-      try {
-        const { data, error } = await supabase.rpc('app_admin_change_password', {
-          p_token: validation.token,
-          p_current_password: currentPassword,
-          p_new_password: newPassword,
-        });
-
-        if (error) {
-          const message = getRpcErrorMessage(error, 'Failed to change password');
-          if (message === 'Session expired') invalidateSession();
-          return { success: false, error: message };
-        }
-
-        if (!data) {
-          return { success: false, error: 'Current password is incorrect' };
-        }
-
-        updateActivity();
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      if (!result.ok) return { success: false, error: result.error };
+      if (!result.data) return { success: false, error: 'Current password is incorrect' };
+      return { success: true };
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const getSessions = useCallback(async (): Promise<SessionWithDetails[]> => {
-    const validation = ensureActiveSession();
-    if (!validation.ok) return [];
+    const result = await callAdminRpc<
+      Array<
+        DbSession & {
+          player_count: number;
+          map_count: number;
+          character_count: number;
+          last_activity: string;
+        }
+      >
+    >('app_admin_get_sessions_with_counts', {}, 'Failed to load sessions');
 
-    const { data, error } = await supabase.rpc('app_admin_get_sessions_with_counts', {
-      p_token: validation.token,
-    });
+    if (!result.ok) return [];
 
-    if (error) {
-      if (getRpcErrorMessage(error, '') === 'Session expired') {
-        invalidateSession();
-      }
-      return [];
-    }
-
-    updateActivity();
-
-    return ((data || []) as Array<DbSession & {
-      player_count: number;
-      map_count: number;
-      character_count: number;
-      last_activity: string;
-    }>).map((session) => ({
+    return (result.data || []).map((session) => ({
       ...dbSessionToSession(session),
       playerCount: Number(session.player_count) || 0,
       mapCount: Number(session.map_count) || 0,
       characterCount: Number(session.character_count) || 0,
       lastActivity: session.last_activity,
     }));
-  }, [ensureActiveSession, invalidateSession, updateActivity]);
+  }, [callAdminRpc]);
 
   const getSessionPlayers = useCallback(
     async (sessionId: string): Promise<SessionPlayer[]> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) return [];
+      const result = await callAdminRpc<DbAdminSessionPlayer[]>(
+        'app_admin_get_session_players',
+        { p_session_id: sessionId },
+        'Failed to load players'
+      );
 
-      const { error: sessionError } = await supabase.rpc('app_require_admin_session', {
-        p_token: validation.token,
-      });
+      if (!result.ok) return [];
 
-      if (sessionError) {
-        if (getRpcErrorMessage(sessionError, '') === 'Session expired') {
-          invalidateSession();
-        }
-        return [];
-      }
-
-      updateActivity();
-
-      const { data } = await supabase
-        .from('session_players')
-        .select('*')
-        .eq('session_id', sessionId);
-
-      return (data || []).map((p: any) => ({
-        id: p.id,
-        sessionId: p.session_id,
-        username: p.username,
-        characterId: p.character_id,
-        isGm: p.is_gm,
-        initiativeModifier: p.initiative_modifier ?? 0,
-        lastSeen: p.last_seen,
+      return (result.data || []).map((player) => ({
+        id: player.id,
+        sessionId: player.session_id,
+        username: player.username,
+        characterId: player.character_id,
+        isGm: player.is_gm,
+        initiativeModifier: player.initiative_modifier ?? 0,
+        lastSeen: player.last_seen,
       }));
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const deleteSession = useCallback(
     async (sessionId: string): Promise<{ success: boolean; error?: string }> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) {
-        return { success: false, error: validation.error };
-      }
-
-      try {
-        const { error: sessionError } = await supabase.rpc('app_require_admin_session', {
-          p_token: validation.token,
-        });
-
-        if (sessionError) {
-          const message = getRpcErrorMessage(sessionError, 'Session expired');
-          if (message === 'Session expired') invalidateSession();
-          return { success: false, error: message };
-        }
-
-        const { error } = await supabase.from('sessions').delete().eq('id', sessionId);
-
-        if (error) {
-          return { success: false, error: error.message };
-        }
-
-        await supabase.rpc('app_admin_log_action', {
-          p_token: validation.token,
-          p_action: 'session_deleted',
-          p_details: { sessionId },
-        });
-
-        updateActivity();
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      const result = await callAdminRpc<null>(
+        'app_admin_delete_session',
+        { p_session_id: sessionId },
+        'Failed to delete session'
+      );
+      return result.ok ? { success: true } : { success: false, error: result.error };
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const removePlayer = useCallback(
@@ -251,66 +255,27 @@ export const useAdmin = () => {
       sessionId: string,
       playerId: string
     ): Promise<{ success: boolean; error?: string }> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) {
-        return { success: false, error: validation.error };
-      }
-
-      try {
-        const { error: sessionError } = await supabase.rpc('app_require_admin_session', {
-          p_token: validation.token,
-        });
-
-        if (sessionError) {
-          const message = getRpcErrorMessage(sessionError, 'Session expired');
-          if (message === 'Session expired') invalidateSession();
-          return { success: false, error: message };
-        }
-
-        const { error } = await supabase.from('session_players').delete().eq('id', playerId);
-
-        if (error) {
-          return { success: false, error: error.message };
-        }
-
-        await supabase.rpc('app_admin_log_action', {
-          p_token: validation.token,
-          p_action: 'player_removed',
-          p_details: { sessionId, playerId },
-        });
-
-        updateActivity();
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      const result = await callAdminRpc<null>(
+        'app_admin_remove_player',
+        { p_session_id: sessionId, p_player_id: playerId },
+        'Failed to remove player'
+      );
+      return result.ok ? { success: true } : { success: false, error: result.error };
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const getAdminLogs = useCallback(
     async (limit = 100): Promise<AdminLog[]> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) return [];
+      const result = await callAdminRpc<DbAdminLog[]>(
+        'app_admin_get_logs',
+        { p_limit: limit },
+        'Failed to load logs'
+      );
 
-      const { data, error } = await supabase.rpc('app_admin_get_logs', {
-        p_token: validation.token,
-        p_limit: limit,
-      });
+      if (!result.ok) return [];
 
-      if (error) {
-        if (getRpcErrorMessage(error, '') === 'Session expired') {
-          invalidateSession();
-        }
-        return [];
-      }
-
-      updateActivity();
-
-      return (data || []).map((log: any) => ({
+      return (result.data || []).map((log) => ({
         id: log.id,
         action: log.action,
         details: log.details,
@@ -318,174 +283,63 @@ export const useAdmin = () => {
         createdAt: log.created_at,
       }));
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const getGlobalAssets = useCallback(
     async (type?: 'token' | 'map'): Promise<GlobalAsset[]> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) return [];
+      const result = await callAdminRpc<DbGlobalAsset[]>(
+        'app_admin_get_global_assets',
+        {},
+        'Failed to load assets'
+      );
 
-      const { error: sessionError } = await supabase.rpc('app_require_admin_session', {
-        p_token: validation.token,
-      });
+      if (!result.ok) return [];
 
-      if (sessionError) {
-        if (getRpcErrorMessage(sessionError, '') === 'Session expired') {
-          invalidateSession();
-        }
-        return [];
-      }
-
-      updateActivity();
-
-      let query = supabase
-        .from('global_assets')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (type) {
-        query = query.eq('asset_type', type);
-      }
-
-      const { data } = await query;
-
-      return (data || []).map((asset: any) => ({
-        id: asset.id,
-        assetType: asset.asset_type,
-        name: asset.name,
-        description: asset.description,
-        imageUrl: asset.image_url,
-        defaultSize: asset.default_size,
-        category: asset.category,
-        width: asset.width,
-        height: asset.height,
-        tags: asset.tags || [],
-        isActive: asset.is_active,
-        createdAt: asset.created_at,
-        updatedAt: asset.updated_at,
-      }));
+      const assets = (result.data || []).map(dbGlobalAssetToGlobalAsset);
+      return type ? assets.filter((asset) => asset.assetType === type) : assets;
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const createGlobalAsset = useCallback(
     async (
       asset: Omit<GlobalAsset, 'id' | 'createdAt' | 'updatedAt'>
     ): Promise<{ success: boolean; asset?: GlobalAsset; error?: string }> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) {
-        return { success: false, error: validation.error };
-      }
+      const result = await callAdminRpc<DbGlobalAsset>(
+        'app_admin_create_global_asset',
+        {
+          p_asset_type: asset.assetType,
+          p_name: asset.name,
+          p_description: asset.description,
+          p_image_url: asset.imageUrl,
+          p_default_size: asset.defaultSize ?? null,
+          p_category: asset.category ?? null,
+          p_width: asset.width ?? null,
+          p_height: asset.height ?? null,
+          p_tags: asset.tags,
+          p_is_active: asset.isActive,
+        },
+        'Failed to create asset'
+      );
 
-      try {
-        const { error: sessionError } = await supabase.rpc('app_require_admin_session', {
-          p_token: validation.token,
-        });
-
-        if (sessionError) {
-          const message = getRpcErrorMessage(sessionError, 'Session expired');
-          if (message === 'Session expired') invalidateSession();
-          return { success: false, error: message };
-        }
-
-        const { data, error } = await supabase
-          .from('global_assets')
-          .insert({
-            asset_type: asset.assetType,
-            name: asset.name,
-            description: asset.description,
-            image_url: asset.imageUrl,
-            default_size: asset.defaultSize,
-            category: asset.category,
-            width: asset.width,
-            height: asset.height,
-            tags: asset.tags,
-            is_active: asset.isActive,
-          })
-          .select()
-          .single();
-
-        if (error || !data) {
-          return { success: false, error: error?.message || 'Failed to create asset' };
-        }
-
-        await supabase.rpc('app_admin_log_action', {
-          p_token: validation.token,
-          p_action: 'asset_created',
-          p_details: { assetId: data.id, name: asset.name },
-        });
-
-        updateActivity();
-
-        return {
-          success: true,
-          asset: {
-            id: data.id,
-            assetType: data.asset_type,
-            name: data.name,
-            description: data.description,
-            imageUrl: data.image_url,
-            defaultSize: data.default_size,
-            category: data.category,
-            width: data.width,
-            height: data.height,
-            tags: data.tags || [],
-            isActive: data.is_active,
-            createdAt: data.created_at,
-            updatedAt: data.updated_at,
-          },
-        };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      if (!result.ok) return { success: false, error: result.error };
+      if (!result.data) return { success: false, error: 'Failed to create asset' };
+      return { success: true, asset: dbGlobalAssetToGlobalAsset(result.data) };
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const deleteGlobalAsset = useCallback(
     async (assetId: string): Promise<{ success: boolean; error?: string }> => {
-      const validation = ensureActiveSession();
-      if (!validation.ok) {
-        return { success: false, error: validation.error };
-      }
-
-      try {
-        const { error: sessionError } = await supabase.rpc('app_require_admin_session', {
-          p_token: validation.token,
-        });
-
-        if (sessionError) {
-          const message = getRpcErrorMessage(sessionError, 'Session expired');
-          if (message === 'Session expired') invalidateSession();
-          return { success: false, error: message };
-        }
-
-        const { error } = await supabase.from('global_assets').delete().eq('id', assetId);
-
-        if (error) {
-          return { success: false, error: error.message };
-        }
-
-        await supabase.rpc('app_admin_log_action', {
-          p_token: validation.token,
-          p_action: 'asset_deleted',
-          p_details: { assetId },
-        });
-
-        updateActivity();
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      const result = await callAdminRpc<null>(
+        'app_admin_delete_global_asset',
+        { p_asset_id: assetId },
+        'Failed to delete asset'
+      );
+      return result.ok ? { success: true } : { success: false, error: result.error };
     },
-    [ensureActiveSession, invalidateSession, updateActivity]
+    [callAdminRpc]
   );
 
   const adminLogout = useCallback(() => {

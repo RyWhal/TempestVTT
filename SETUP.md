@@ -195,6 +195,15 @@ Existing Stormlight databases that previously enabled the extracted campaign sch
 15. `015_allow_player_pc_renames.sql`
 16. `016_character_map_placements.sql`
 17. `017_atomic_drawing_erase.sql`
+18. `018_player_accents.sql`
+19. `019_token_opacity.sql`
+20. `020_admin_rpc_hardening.sql`
+21. `021_conditions_drawings_and_membership.sql`
+22. `022_members_only_tables.sql` (read the steps below first)
+
+Apply migration 020 before deploying a frontend build that includes it: the admin
+dashboard now performs every action through `app_admin_*` database functions, and
+direct writes to `global_assets` are no longer allowed with the anon key.
 
 Apply migrations 016 and 017 before releasing the session regression fixes. PC
 placements now persist per map, and removing a PC from a map preserves its character
@@ -202,6 +211,20 @@ record. Migration 016 recovers legacy coordinates on the session's active map;
 previous client-only placements on other maps cannot be recovered from the database.
 Migration 017 batches eraser strokes into atomic removals instead of saving complete
 drawing arrays for each pointer movement.
+
+Migration 021 saves token conditions, adds drawings one at a time and records who has
+joined which table. It is safe to apply at any time.
+
+Migration 022 limits each table to the people who joined it with its code. In order:
+
+1. Apply migration 021.
+2. Deploy a frontend build that includes `src/lib/membership.ts`.
+3. In Supabase, turn on **Authentication > Sign In / Providers > Anonymous sign-ins**.
+   New sign-ins are limited to 30 per hour per IP address by default.
+4. Apply migration 022. Pages that are already open need one reload.
+
+If something goes wrong, `supabase/rollback/022_members_only_tables.down.sql` restores
+the earlier access rules.
 
 ### 6.1 Notes about storage policies
 

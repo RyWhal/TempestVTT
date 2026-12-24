@@ -13,7 +13,7 @@ export const GMSettings: React.FC = () => {
   const activeMap = useMapStore((state) => state.activeMap);
   const drawingData = useMapStore((state) => state.drawingData);
   const { updateSessionSettings } = useSession();
-  const { updateDrawingData } = useMap();
+  const { eraseDrawingRegions } = useMap();
 
   if (!session) return null;
 
@@ -38,7 +38,10 @@ export const GMSettings: React.FC = () => {
     const confirmed = confirm('Clear all drawings on this map? This cannot be undone.');
     if (!confirmed) return;
 
-    const result = await updateDrawingData(activeMap.id, []);
+    const result = await eraseDrawingRegions(
+      activeMap.id,
+      (activeMap.drawingData ?? []).map((drawing) => drawing.id)
+    );
     if (result.success) {
       showToast('All drawings cleared', 'success');
     } else {

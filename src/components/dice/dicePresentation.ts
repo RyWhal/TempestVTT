@@ -1,4 +1,4 @@
-import type { DiceRoll, PlotDieResult, RollAttempt } from '../../types';
+import type { DiceRoll, PlotDieResult, RollAttempt, RollResults } from '../../types';
 import { MAX_ROLL_DICE, MAX_VISIBLE_DICE, physicalDiceCount } from '../../lib/diceLimits';
 
 export type DieSides = 4 | 6 | 8 | 10 | 12 | 20;
@@ -110,3 +110,28 @@ export function buildRollPresentation(roll: DiceRoll): RollPresentation {
   });
   return presentation;
 }
+
+export type RollHighlight = 'crit' | 'fumble';
+
+/**
+ * A natural 20 or natural 1: the kept attempt rolled exactly one d20 and it
+ * shows 20 or 1. Rolls with several d20s (or none) never highlight, because a
+ * "natural" result is only meaningful for a single die.
+ */
+export function getResultsHighlight(results: RollResults | null | undefined): RollHighlight | null {
+  if (!results) return null;
+  const kept = results.attempts?.length
+    ? results.attempts[results.keptAttemptIndex ?? 0]
+    : { dice: results.dice };
+  if (!kept || !Array.isArray(kept.dice)) return null;
+  const d20s = kept.dice
+    .filter((group) => group.type === 'd20')
+    .flatMap((group) => group.results);
+  if (d20s.length !== 1) return null;
+  if (d20s[0] === 20) return 'crit';
+  if (d20s[0] === 1) return 'fumble';
+  return null;
+}
+
+export const getRollHighlight = (roll: DiceRoll): RollHighlight | null =>
+  getResultsHighlight(roll.rollResults);

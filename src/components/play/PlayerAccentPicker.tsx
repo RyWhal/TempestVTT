@@ -13,7 +13,7 @@ export function PlayerAccentPicker() {
   const [busy, setBusy] = useState(false);
   return <details className="relative">
     <summary className="flex cursor-pointer list-none items-center gap-1 rounded px-1 text-xs text-slate-200" aria-label="Choose player accent color" title="Your accent color">
-      <span className="h-3 w-3 rounded-full border border-white/50" style={{ backgroundColor: color }} /> Color
+      <span className="h-3 w-3 rounded-full border border-white/50" style={{ backgroundColor: color }} /> <span className="max-sm:sr-only">Color</span>
     </summary>
     <div className="absolute right-0 top-8 z-50 w-64 rounded-xl border border-slate-600 bg-slate-950 p-3 shadow-xl">
       <p className="mb-2 text-sm font-semibold text-slate-100">Your accent color</p>

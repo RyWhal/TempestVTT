@@ -14,6 +14,14 @@ interface ChatState {
   finishRollAnimation: (id: string) => void;
   clearRollAnimations: () => void;
 
+  // Other players' rolls waiting to be shown as small popups on the map.
+  remoteRollFeed: DiceRoll[];
+  notifiedRollIds: string[];
+  /** Returns true the first time a roll is announced, false for repeats. */
+  announceRemoteRoll: (roll: DiceRoll) => boolean;
+  dismissRemoteRoll: (id: string) => void;
+  clearRemoteRollFeed: () => void;
+
   // UI state
   unreadCount: number;
   isNewRollAnimating: boolean;
@@ -41,26 +49,39 @@ const MAX_MESSAGES = 500;
 const MAX_DICE_ROLLS = 100;
 const MAX_ANIMATION_QUEUE = 8;
 const MAX_RECENT_ROLL_IDS = 1000;
+const MAX_REMOTE_ROLL_POPUPS = 3;
+const MAX_NOTIFIED_ROLL_IDS = 200;
+// A roll that is already this old is history, not news.
+const REMOTE_ROLL_MAX_AGE_MS = 30_000;
 const rememberRolls = (previous: string[], ids: string[]) =>
   Array.from(new Set([...previous, ...ids])).slice(-MAX_RECENT_ROLL_IDS);
 
-export const useChatStore = create<ChatState>()((set) => ({
+export const useChatStore = create<ChatState>()((set, get) => ({
   // Initial state
   messages: [],
   diceRolls: [],
   rollAnimationQueue: [],
   revealedRollId: null,
   recentRollIds: [],
+  remoteRollFeed: [],
+  notifiedRollIds: [],
   unreadCount: 0,
   isNewRollAnimating: false,
 
   // Message actions
   setMessages: (messages) => set({ messages: messages.slice(-MAX_MESSAGES) }),
 
+  // The same message can arrive twice (broadcast, then the database echo).
+  // Only its first arrival counts as unread; the chat panel resets the count
+  // whenever it is open.
   addMessage: (message) =>
-    set((state) => ({
-      messages: [...state.messages.filter((m) => m.id !== message.id), message].slice(-MAX_MESSAGES),
-    })),
+    set((state) => {
+      const isNew = !state.messages.some((m) => m.id === message.id);
+      return {
+        messages: [...state.messages.filter((m) => m.id !== message.id), message].slice(-MAX_MESSAGES),
+        unreadCount: isNew ? state.unreadCount + 1 : state.unreadCount,
+      };
+    }),
 
   clearMessages: () => set({ messages: [] }),
 
@@ -102,7 +123,27 @@ export const useChatStore = create<ChatState>()((set) => ({
 
   clearRollAnimations: () => set({ rollAnimationQueue: [], revealedRollId: null, isNewRollAnimating: false }),
 
-  clearDiceRolls: () => set({ diceRolls: [], rollAnimationQueue: [], revealedRollId: null, isNewRollAnimating: false }),
+  clearDiceRolls: () => set({ diceRolls: [], rollAnimationQueue: [], revealedRollId: null, isNewRollAnimating: false, remoteRollFeed: [] }),
+
+  announceRemoteRoll: (roll) => {
+    const state = get();
+    if (state.notifiedRollIds.includes(roll.id)) return false;
+    const createdAt = Date.parse(roll.createdAt);
+    const isStale = Number.isFinite(createdAt) && Date.now() - createdAt > REMOTE_ROLL_MAX_AGE_MS;
+    set({
+      notifiedRollIds: [...state.notifiedRollIds, roll.id].slice(-MAX_NOTIFIED_ROLL_IDS),
+      remoteRollFeed: isStale
+        ? state.remoteRollFeed
+        : [...state.remoteRollFeed, roll].slice(-MAX_REMOTE_ROLL_POPUPS),
+    });
+    return !isStale;
+  },
+
+  dismissRemoteRoll: (id) =>
+    set((state) => ({ remoteRollFeed: state.remoteRollFeed.filter((roll) => roll.id !== id) })),
+
+  clearRemoteRollFeed: () =>
+    set((state) => (state.remoteRollFeed.length === 0 ? state : { remoteRollFeed: [] })),
 
   // UI actions
   incrementUnread: () =>
@@ -119,6 +160,8 @@ export const useChatStore = create<ChatState>()((set) => ({
       rollAnimationQueue: [],
       revealedRollId: null,
       recentRollIds: [],
+      remoteRollFeed: [],
+      notifiedRollIds: [],
       unreadCount: 0,
       isNewRollAnimating: false,
     }),

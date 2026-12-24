@@ -18,6 +18,7 @@ export function useSharedMeasurements({ sessionId, mapId, owner, privateMeasurem
   const entries = useRef(new Map<string, VisibleMeasurement>());
   const lastSent = useRef(0);
   const pendingSend = useRef<ReturnType<typeof setTimeout>>();
+  const wasLive = useRef(false);
   const refresh = useCallback(() => setMeasurements([...entries.current.values()]), []);
 
   const send = useCallback((measurement: VisibleMeasurement) => {
@@ -78,7 +79,15 @@ export function useSharedMeasurements({ sessionId, mapId, owner, privateMeasurem
     });
     const interval = window.setInterval(() => {
       const time = Date.now();
-      setNow(time);
+      // `now` only drives ruler expiry and fade. Advancing it re-renders the
+      // whole map canvas, so tick only while a ruler is on screen, plus once
+      // more after the last one expires so it is filtered out.
+      let isLive = false;
+      for (const entry of entries.current.values()) {
+        if (entry.expiresAt + MEASUREMENT_FADE_MS > time) { isLive = true; break; }
+      }
+      if (isLive || wasLive.current) setNow(time);
+      wasLive.current = isLive;
       const current = own.current;
       if (current?.phase === 'dragging' && time - lastSent.current >= 1000) {
         const next = { ...current, sequence: current.sequence + 1, sentAt: time, expiresAt: time + MEASUREMENT_STALE_MS };

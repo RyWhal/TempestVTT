@@ -5,7 +5,6 @@ import type {
   NPCInstance,
   NPCTemplate,
   Handout,
-  FogRegion,
   DrawingRegion,
   DrawingColor,
   DrawingShape,
@@ -104,10 +103,19 @@ interface MapState {
   updateNPCInstance: (instanceId: string, updates: Partial<NPCInstance>) => void;
   removeNPCInstance: (instanceId: string) => void;
   moveNPCInstance: (instanceId: string, x: number, y: number, mapId?: string) => void;
+  /** Move several tokens in one store update, so a group drag renders once. */
+  moveTokens: (
+    mapId: string,
+    tokens: Array<{ id: string; type: 'character' | 'npc'; x: number; y: number }>
+  ) => void;
 
   // Actions - Viewport
   setViewportScale: (scale: number) => void;
   setViewportPosition: (x: number, y: number) => void;
+  /** Change zoom and position together, so a zoom step renders once. */
+  setViewport: (scale: number, x: number, y: number) => void;
+  /** Zoom by a factor while keeping one screen point over the same map point. */
+  zoomAround: (factor: number, anchor: { x: number; y: number }, moveTo?: { x: number; y: number }) => void;
   centerViewportOnToken: (id: string, type: 'character' | 'npc') => void;
   getMapViewportCenter: () => { x: number; y: number };
   setStageSize: (width: number, height: number) => void;
@@ -123,14 +131,12 @@ interface MapState {
   // Actions - Token locks
   setTokenLock: (tokenKey: string, username: string) => void;
   clearTokenLock: (tokenKey: string) => void;
+  clearTokenLocksHeldBy: (username: string) => void;
 
   // Actions - Fog tools
   setFogToolMode: (mode: 'reveal' | 'hide' | null) => void;
   setFogBrushSize: (size: number | 'small' | 'medium' | 'large') => void;
   setFogToolShape: (shape: 'brush' | 'rectangle') => void;
-  addFogRegion: (mapId: string, region: FogRegion) => void;
-  clearFog: (mapId: string) => void;
-  resetFog: (mapId: string) => void;
 
   // Actions - Drawings
   setDrawingTool: (tool: DrawingShape | 'eraser' | null) => void;
@@ -277,7 +283,6 @@ export const useMapStore = create<MapState>()((set, get) => ({
         npcInstances,
         selectedTokenId: null,
         selectedTokenType: null,
-        selectedTokenKeys: [],
       };
     });
     // Auto-fit map to view when a new map is activated
@@ -482,11 +487,58 @@ export const useMapStore = create<MapState>()((set, get) => ({
       };
     }),
 
+  moveTokens: (mapId, tokens) =>
+    set((state) => {
+      if (tokens.length === 0) return state;
+      const current = state.tokenPositionsByMap[mapId] ?? { characters: {}, npcs: {} };
+      const characters = { ...current.characters };
+      const npcs = { ...current.npcs };
+      for (const { id, type, x, y } of tokens) {
+        // Only tokens already on this map move: a late drag message must not
+        // bring back a character the GM has just taken off it.
+        if (type === 'character') {
+          if (characters[id]) characters[id] = { x, y };
+        } else if (state.npcInstances.some((npc) => npc.id === id && npc.mapId === mapId)) {
+          npcs[id] = { x, y };
+        }
+      }
+      const isActive = state.activeMap?.id === mapId;
+      const moved = new Set(tokens.map(({ id, type }) => `${type}:${id}`));
+      return {
+        tokenPositionsByMap: { ...state.tokenPositionsByMap, [mapId]: { characters, npcs } },
+        characters: isActive
+          ? state.characters.map((character) => {
+              const position = characters[character.id];
+              return moved.has(`character:${character.id}`) && position
+                ? { ...character, positionX: position.x, positionY: position.y }
+                : character;
+            })
+          : state.characters,
+        npcInstances: state.npcInstances.map((npc) => {
+          const position = npcs[npc.id];
+          return npc.mapId === mapId && moved.has(`npc:${npc.id}`) && position
+            ? { ...npc, positionX: position.x, positionY: position.y }
+            : npc;
+        }),
+      };
+    }),
+
   // Viewport actions
   setViewportScale: (scale) =>
     set({ viewportScale: Math.max(0.1, Math.min(5, scale)) }),
 
   setViewportPosition: (x, y) => set({ viewportX: x, viewportY: y }),
+
+  setViewport: (scale, x, y) =>
+    set({ viewportScale: Math.max(0.1, Math.min(5, scale)), viewportX: x, viewportY: y }),
+
+  zoomAround: (factor, anchor, moveTo = anchor) => {
+    const { viewportScale, viewportX, viewportY, setViewport } = get();
+    const scale = Math.max(0.1, Math.min(5, viewportScale * factor));
+    const mapX = (anchor.x - viewportX) / viewportScale;
+    const mapY = (anchor.y - viewportY) / viewportScale;
+    setViewport(scale, moveTo.x - mapX * scale, moveTo.y - mapY * scale);
+  },
 
   centerViewportOnToken: (id, type) => {
     const {
@@ -654,55 +706,19 @@ export const useMapStore = create<MapState>()((set, get) => ({
       return { tokenLocks: rest };
     }),
 
+  clearTokenLocksHeldBy: (username) =>
+    set((state) => {
+      const held = Object.entries(state.tokenLocks);
+      const kept = held.filter(([, holder]) => holder !== username);
+      return kept.length === held.length ? state : { tokenLocks: Object.fromEntries(kept) };
+    }),
+
   // Fog actions
   setFogToolMode: (mode) => set({ fogToolMode: mode }),
 
   setFogBrushSize: (size) => set({ fogBrushSize: size }),
 
   setFogToolShape: (shape) => set({ fogToolShape: shape }),
-
-  addFogRegion: (mapId, region) => {
-    const state = get();
-    const map = state.maps.find((m) => m.id === mapId);
-    if (!map) return;
-
-    const newFogData = [...map.fogData, region];
-    set((state) => ({
-      maps: state.maps.map((m) =>
-        m.id === mapId ? { ...m, fogData: newFogData } : m
-      ),
-      activeMap:
-        state.activeMap?.id === mapId
-          ? { ...state.activeMap, fogData: newFogData }
-          : state.activeMap,
-    }));
-  },
-
-  clearFog: (mapId) => {
-    // Reveal all fog (set fog data to cover everything with reveal)
-    set((state) => ({
-      maps: state.maps.map((m) =>
-        m.id === mapId ? { ...m, fogData: [] } : m
-      ),
-      activeMap:
-        state.activeMap?.id === mapId
-          ? { ...state.activeMap, fogData: [] }
-          : state.activeMap,
-    }));
-  },
-
-  resetFog: (mapId) => {
-    // Reset to default fog state (clear all regions)
-    set((state) => ({
-      maps: state.maps.map((m) =>
-        m.id === mapId ? { ...m, fogData: [] } : m
-      ),
-      activeMap:
-        state.activeMap?.id === mapId
-          ? { ...state.activeMap, fogData: [] }
-          : state.activeMap,
-    }));
-  },
 
   // Drawing actions
   setDrawingTool: (tool) => set({ drawingTool: tool }),
@@ -834,16 +850,6 @@ export const useMapStore = create<MapState>()((set, get) => ({
   effectType: 'fire',
     }),
 }));
-
-// Selector hooks
-export const useActiveMap = () => useMapStore((state) => state.activeMap);
-export const useCharacters = () => useMapStore((state) => state.characters);
-export const useNPCInstances = () => useMapStore((state) => state.npcInstances);
-export const useSelectedToken = () =>
-  useMapStore((state) => ({
-    id: state.selectedTokenId,
-    type: state.selectedTokenType,
-  }));
 
 // Get fog brush size in pixels
 export const getFogBrushPixelSize = (size: number | 'small' | 'medium' | 'large'): number => {

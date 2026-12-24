@@ -3,23 +3,12 @@ import { useChatStore } from '../../stores/chatStore';
 import { useDiceSettingsStore } from '../../stores/diceSettingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { usePlayerAccent } from '../../hooks/usePlayerAccents';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
+import { playRollHighlightSound } from '../../lib/audio';
 import type { DiceRoll } from '../../types';
-import { buildRollPresentation, canViewRoll, type RollBatch, type RollPresentation } from './dicePresentation';
+import { buildRollPresentation, canViewRoll, getRollHighlight, type RollBatch, type RollPresentation } from './dicePresentation';
 import type { DiceRenderer } from './diceRenderer';
 import './DiceRollOverlay.css';
-
-function useReducedMotion() {
-  const [reduced, setReduced] = useState(() => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
-    const query = matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setReduced(query.matches);
-    query.addEventListener('change', update);
-    update();
-    return () => query.removeEventListener('change', update);
-  }, []);
-  return reduced;
-}
 
 function DiceBatch({ roll, presentation, batch, isFinalBatch, onComplete, onDismiss }: {
   roll: DiceRoll;
@@ -37,9 +26,16 @@ function DiceBatch({ roll, presentation, batch, isFinalBatch, onComplete, onDism
   const [phase, setPhase] = useState<'loading' | 'rolling' | 'settled' | 'fallback' | 'fading'>('loading');
   const [staticResults, setStaticResults] = useState(false);
   const revealResults = useChatStore(state => state.revealRollResults);
+  const highlight = useMemo(() => getRollHighlight(roll), [roll]);
+  const highlightPlayed = useRef(false);
   useEffect(() => {
-    if (isFinalBatch && (phase === 'settled' || phase === 'fallback')) revealResults(roll.id);
-  }, [phase, isFinalBatch, revealResults, roll.id]);
+    if (!isFinalBatch || (phase !== 'settled' && phase !== 'fallback')) return;
+    revealResults(roll.id);
+    if (!highlightPlayed.current) {
+      highlightPlayed.current = true;
+      playRollHighlightSound(highlight);
+    }
+  }, [phase, isFinalBatch, revealResults, roll.id, highlight]);
   useEffect(() => {
     let cancelled = false;
     let failed = false;
@@ -70,7 +66,7 @@ function DiceBatch({ roll, presentation, batch, isFinalBatch, onComplete, onDism
             setPhase('settled');
           },
           onError: fallback,
-        });
+        }, { accent });
       }).catch(fallback);
     }
     return () => {
@@ -78,6 +74,8 @@ function DiceBatch({ roll, presentation, batch, isFinalBatch, onComplete, onDism
       clearTimeout(watchdog);
       renderer?.dispose();
     };
+  // The accent only tints the dice; a colour change mid-roll must not restart it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batch, reducedMotion]);
 
   useEffect(() => {
@@ -111,7 +109,12 @@ function DiceBatch({ roll, presentation, batch, isFinalBatch, onComplete, onDism
   const multipleAttempts = presentation.attemptCount > 1;
   const visibility = roll.visibility === 'gm_only' ? 'GM only' : roll.visibility === 'self' ? 'Only you' : null;
   return (
-    <div className="map-dice-roll" data-phase={phase} data-kept={resultVisible && isFinalBatch ? batch.kept : undefined}>
+    <div
+      className="map-dice-roll"
+      data-phase={phase}
+      data-kept={resultVisible && isFinalBatch ? batch.kept : undefined}
+      data-highlight={resultVisible && isFinalBatch && highlight ? highlight : undefined}
+    >
       <div className="map-dice-stage" ref={host} />
       <div ref={feedback} className="map-dice-feedback" role="status" aria-live="polite" aria-atomic="true">
         <div className="map-dice-result">
@@ -121,7 +124,12 @@ function DiceBatch({ roll, presentation, batch, isFinalBatch, onComplete, onDism
               {visibility && <span className="map-dice-tag">{visibility}</span>}
               {batch.parts > 1 && <span className="map-dice-tag">Batch {batch.part}/{batch.parts}</span>}
             </div>
-            <div className="map-dice-expression">{roll.rollExpression}</div>
+            <div className="map-dice-expression">
+              {roll.rollExpression}
+              {resultVisible && isFinalBatch && highlight && (
+                <span className="map-dice-tag map-dice-highlight-tag">{highlight === 'crit' ? 'Natural 20' : 'Natural 1'}</span>
+              )}
+            </div>
             <div className="map-dice-caption">
               {!resultVisible ? 'Rolling…' : multipleAttempts ? `${presentation.mode} · Attempt ${batch.attemptIndex + 1}` : 'Click elsewhere to dismiss'}
               {resultVisible && isFinalBatch && multipleAttempts && <span className={`map-dice-tag ${batch.kept ? 'map-dice-kept' : ''}`}>{batch.kept ? 'Kept' : 'Discarded'}</span>}

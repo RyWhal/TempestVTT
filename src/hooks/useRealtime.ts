@@ -6,13 +6,23 @@ import { useMapStore } from '../stores/mapStore';
 import { useChatStore } from '../stores/chatStore';
 import { useInitiativeStore } from '../stores/initiativeStore';
 import { useSession } from './useSession';
-import { playDiceRollSound } from '../lib/audio';
+import { canSeeRoll } from '../lib/rollVisibility';
+import { playDiceRollSound, playRollHighlightSound } from '../lib/audio';
+import { getRollHighlight } from '../components/dice/dicePresentation';
 import { applyCharacterPlacement, type CharacterPlacement } from '../lib/characterPlacement';
+import { cleanConditions } from '../lib/conditions';
+import { reconcileDrawings } from '../lib/drawingSync';
+import { hasRecentWrite, writeKeys } from '../lib/writeQueue';
+import { applyTokenConditions } from './useTokenConditions';
+import { announceTurn } from './useTurn';
 import {
-  dbSessionToSession,
+  dbSessionToSessionPatch,
   dbMapToMap,
+  dbMapToMapPatch,
   dbCharacterToCharacter,
+  dbCharacterToCharacterPatch,
   dbNPCInstanceToNPCInstance,
+  dbNPCInstanceToNPCInstancePatch,
   dbNPCTemplateToNPCTemplate,
   dbSessionPlayerToSessionPlayer,
   dbChatMessageToChatMessage,
@@ -31,9 +41,25 @@ import {
   type DbInitiativeRollLog,
   type ChatMessage,
   type DiceRoll,
-  type Map,
 } from '../types';
-import { clearTokenBroadcastChannel, getTokenBroadcastChannel } from '../lib/tokenBroadcast';
+import {
+  clearTokenBroadcastChannel,
+  getTokenBroadcastChannel,
+  type InitiativeTurnPayload,
+  type RecordsDeletedPayload,
+  type TokenConditionsPayload,
+  type TokenDragPayload,
+} from '../lib/tokenBroadcast';
+import { useShallow } from 'zustand/react/shallow';
+
+/**
+ * A token stays reserved while its holder keeps sending drag updates. If they
+ * lose their connection mid-drag no unlock ever comes, so it frees itself.
+ */
+const TOKEN_LOCK_TIMEOUT_MS = 15_000;
+
+/** Positions from the database are older than a drag this recent. */
+const LIVE_DRAG_MS = 600;
 
 const isMissingRelationError = (error: { code?: string; message?: string } | null) =>
   error?.code === '42P01' || error?.message?.toLowerCase().includes('does not exist');
@@ -65,7 +91,6 @@ export const useRealtime = () => {
   const channelRef = useRef<RealtimeChannel | null>(null);
   const initiativeChannelRef = useRef<RealtimeChannel | null>(null);
   const shouldResyncRef = useRef(false);
-  const mapsRef = useRef<Map[]>([]);
   const currentUserRef = useRef<{
     username: string;
     characterId: string | null;
@@ -80,10 +105,18 @@ export const useRealtime = () => {
     removePlayer,
     updatePlayer,
     setConnectionStatus,
-  } =
-    useSessionStore();
+  } = useSessionStore(
+    useShallow((state) => ({
+      session: state.session,
+      currentUser: state.currentUser,
+      updateSession: state.updateSession,
+      addPlayer: state.addPlayer,
+      removePlayer: state.removePlayer,
+      updatePlayer: state.updatePlayer,
+      setConnectionStatus: state.setConnectionStatus,
+    }))
+  );
   const {
-    maps,
     setCharacters,
     setNPCInstances,
     updateMap,
@@ -100,9 +133,41 @@ export const useRealtime = () => {
     moveNPCInstance,
     setTokenLock,
     clearTokenLock,
-  } = useMapStore();
-  const { addMessage, addDiceRoll, clearDiceRolls } = useChatStore();
-  const { upsertEntry, removeEntry, addRollLog } = useInitiativeStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      setCharacters: state.setCharacters,
+      setNPCInstances: state.setNPCInstances,
+      updateMap: state.updateMap,
+      addMap: state.addMap,
+      removeMap: state.removeMap,
+      setActiveMap: state.setActiveMap,
+      updateCharacter: state.updateCharacter,
+      addCharacter: state.addCharacter,
+      removeCharacter: state.removeCharacter,
+      moveCharacter: state.moveCharacter,
+      updateNPCInstance: state.updateNPCInstance,
+      addNPCInstance: state.addNPCInstance,
+      removeNPCInstance: state.removeNPCInstance,
+      moveNPCInstance: state.moveNPCInstance,
+      setTokenLock: state.setTokenLock,
+      clearTokenLock: state.clearTokenLock,
+    }))
+  );
+  const { addMessage, addDiceRoll, clearDiceRolls, announceRemoteRoll } = useChatStore(
+    useShallow((state) => ({
+      addMessage: state.addMessage,
+      addDiceRoll: state.addDiceRoll,
+      clearDiceRolls: state.clearDiceRolls,
+      announceRemoteRoll: state.announceRemoteRoll,
+    }))
+  );
+  const { upsertEntry, removeEntry, addRollLog } = useInitiativeStore(
+    useShallow((state) => ({
+      upsertEntry: state.upsertEntry,
+      removeEntry: state.removeEntry,
+      addRollLog: state.addRollLog,
+    }))
+  );
 
   useEffect(() => {
     if (!session?.id || !currentUser?.isGm) {
@@ -122,10 +187,6 @@ export const useRealtime = () => {
   }, [session?.id, currentUser?.isGm]);
 
   useEffect(() => {
-    mapsRef.current = maps;
-  }, [maps]);
-
-  useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
 
@@ -140,6 +201,27 @@ export const useRealtime = () => {
     const sessionId = session.id;
     shouldResyncRef.current = false;
     let cancelled = false;
+
+    // Someone else's roll: queue the small map popup and, for a natural 20 or
+    // natural 1, play the sting just after their dice clatter. The same roll
+    // arrives twice (broadcast, then the database echo); only the first counts.
+    const highlightTimers = new Set<ReturnType<typeof setTimeout>>();
+    const announceOtherPlayersRoll = (roll: DiceRoll) => {
+      if (roll.username === currentUserRef.current?.username) return;
+      if (!announceRemoteRoll(roll)) return;
+      playDiceRollSound();
+      const highlight = getRollHighlight(roll);
+      if (!highlight) return;
+      const timer = setTimeout(() => {
+        highlightTimers.delete(timer);
+        playRollHighlightSound(highlight);
+      }, 450);
+      highlightTimers.add(timer);
+    };
+
+    const lastDragged = new Map<string, number>();
+    const isBeingDragged = (type: 'character' | 'npc', id: string) =>
+      Date.now() - (lastDragged.get(`${type}:${id}`) ?? 0) < LIVE_DRAG_MS;
 
     const channel = supabase.channel(`session:${sessionId}`, {
       config: {
@@ -157,14 +239,17 @@ export const useRealtime = () => {
         filter: `id=eq.${sessionId}`,
       },
       (payload) => {
-        const updated = dbSessionToSession(payload.new as DbSession);
+        const updated = dbSessionToSessionPatch(payload.new as DbSession);
         updateSession(updated);
+        // Someone else taking the GM seat must take the powers with it.
+        useSessionStore.getState().reconcileGmRole();
 
         // The subscription can outlive session hydration and map switches.
         // Settings updates must not re-activate a map and reset zoom/selection.
         if (updated.activeMapId !== (useMapStore.getState().activeMap?.id ?? null)) {
-          const activeMap = mapsRef.current.find((m) => m.id === updated.activeMapId);
-          setActiveMap(activeMap || null);
+          const activeMap = useMapStore.getState().maps.find((m) => m.id === updated.activeMapId);
+          // A map this client has not received yet is activated when it arrives.
+          if (activeMap || !updated.activeMapId) setActiveMap(activeMap ?? null);
         }
       }
     );
@@ -173,7 +258,13 @@ export const useRealtime = () => {
       channel.on('postgres_changes', {
         event, schema: 'public', table: 'character_map_placements',
         filter: `session_id=eq.${sessionId}`,
-      }, (payload) => applyCharacterPlacement(payload.new as CharacterPlacement));
+      }, (payload) => {
+        const placement = payload.new as CharacterPlacement;
+        // Our own save coming back; a newer move may already be on screen.
+        if (hasRecentWrite(writeKeys.placement(placement.map_id, placement.character_id))) return;
+        if (placement.is_placed && isBeingDragged('character', placement.character_id)) return;
+        applyCharacterPlacement(placement);
+      });
     }
 
     channel
@@ -186,7 +277,10 @@ export const useRealtime = () => {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          addMap(dbMapToMap(payload.new as DbMap));
+          const map = dbMapToMap(payload.new as DbMap);
+          if (useMapStore.getState().maps.some((known) => known.id === map.id)) return;
+          addMap(map);
+          if (useSessionStore.getState().session?.activeMapId === map.id) setActiveMap(map);
         }
       )
       .on(
@@ -198,7 +292,13 @@ export const useRealtime = () => {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          const updated = dbMapToMap(payload.new as DbMap);
+          const updated = dbMapToMapPatch(payload.new as DbMap);
+          if (hasRecentWrite(writeKeys.fog(updated.id))) delete updated.fogData;
+          if (hasRecentWrite(writeKeys.effects(updated.id))) delete updated.effectData;
+          if (updated.drawingData) {
+            const local = useMapStore.getState().maps.find((map) => map.id === updated.id);
+            updated.drawingData = reconcileDrawings(local?.drawingData ?? [], updated.drawingData);
+          }
           updateMap(updated.id, updated);
         }
       )
@@ -226,7 +326,9 @@ export const useRealtime = () => {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          addCharacter(dbCharacterToCharacter(payload.new as DbCharacter));
+          const character = dbCharacterToCharacter(payload.new as DbCharacter);
+          if (useMapStore.getState().characters.some((known) => known.id === character.id)) return;
+          addCharacter(character);
         }
       )
       .on(
@@ -238,7 +340,8 @@ export const useRealtime = () => {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          const updated = dbCharacterToCharacter(payload.new as DbCharacter);
+          const updated = dbCharacterToCharacterPatch(payload.new as DbCharacter);
+          if (hasRecentWrite(writeKeys.conditions('character', updated.id))) delete updated.conditions;
           const position = useMapStore.getState().tokenPositionsByMap[
             useMapStore.getState().activeMap?.id ?? ''
           ]?.characters[updated.id];
@@ -271,10 +374,9 @@ export const useRealtime = () => {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          const instance = payload.new as DbNPCInstance;
-          if (mapsRef.current.some((m) => m.id === instance.map_id)) {
-            addNPCInstance(dbNPCInstanceToNPCInstance(instance));
-          }
+          const instance = dbNPCInstanceToNPCInstance(payload.new as DbNPCInstance);
+          if (useMapStore.getState().npcInstances.some((known) => known.id === instance.id)) return;
+          addNPCInstance(instance);
         }
       )
       .on(
@@ -286,7 +388,12 @@ export const useRealtime = () => {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          const updated = dbNPCInstanceToNPCInstance(payload.new as DbNPCInstance);
+          const updated = dbNPCInstanceToNPCInstancePatch(payload.new as DbNPCInstance);
+          if (hasRecentWrite(writeKeys.npcPosition(updated.id)) || isBeingDragged('npc', updated.id)) {
+            delete updated.positionX;
+            delete updated.positionY;
+          }
+          if (hasRecentWrite(writeKeys.conditions('npc', updated.id))) delete updated.conditions;
           updateNPCInstance(updated.id, updated);
         }
       )
@@ -365,14 +472,9 @@ export const useRealtime = () => {
       },
       (payload) => {
         const roll = dbDiceRollToDiceRoll(payload.new as DbDiceRoll);
-        const activeUser = currentUserRef.current;
-        if (roll.visibility === 'public') {
-          addDiceRoll(roll, false);
-        } else if (roll.visibility === 'gm_only' && activeUser?.isGm) {
-          addDiceRoll(roll, false);
-        } else if (roll.visibility === 'self' && roll.username === activeUser?.username) {
-          addDiceRoll(roll, false);
-        }
+        if (!canSeeRoll(roll, currentUserRef.current)) return;
+        addDiceRoll(roll, false);
+        announceOtherPlayersRoll(roll);
       }
     );
 
@@ -380,9 +482,27 @@ export const useRealtime = () => {
       await loadSessionData(sessionId);
     };
 
+    const username = currentUser?.username;
+    const turnTimers = new Set<ReturnType<typeof setTimeout>>();
+    channel
+      .on('presence', { event: 'sync' }, () => {
+        useSessionStore.getState().setOnlineUsernames(Object.keys(channel.presenceState()));
+      })
+      .on('presence', { event: 'join' }, ({ key }) => {
+        // The turn is not stored, so the GM tells whoever sits down mid-fight,
+        // once their own channels have had a moment to open.
+        const { turn } = useInitiativeStore.getState();
+        if (turn && key !== username) turnTimers.add(setTimeout(() => announceTurn(useInitiativeStore.getState().turn), 2000));
+      })
+      .on('presence', { event: 'leave' }, ({ key }) => {
+        // They cannot be holding a token any more, unless another tab is open.
+        if (!(key in channel.presenceState())) useMapStore.getState().clearTokenLocksHeldBy(key);
+      });
+
     channel.subscribe((status) => {
       if (status === 'SUBSCRIBED') {
         setConnectionStatus('connected');
+        if (username) void channel.track({ onlineAt: new Date().toISOString() });
         if (shouldResyncRef.current) {
           shouldResyncRef.current = false;
           void resyncSessionState();
@@ -396,6 +516,18 @@ export const useRealtime = () => {
     channelRef.current = channel;
     const tokenChannel = getTokenBroadcastChannel(sessionId);
     const buildTokenKey = (type: 'character' | 'npc', id: string) => `${type}:${id}`;
+
+    const lockTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const releaseLock = (tokenKey: string) => {
+      clearTimeout(lockTimers.get(tokenKey));
+      lockTimers.delete(tokenKey);
+      clearTokenLock(tokenKey);
+    };
+    const holdLock = (tokenKey: string, holder: string) => {
+      clearTimeout(lockTimers.get(tokenKey));
+      lockTimers.set(tokenKey, setTimeout(() => releaseLock(tokenKey), TOKEN_LOCK_TIMEOUT_MS));
+      if (useMapStore.getState().tokenLocks[tokenKey] !== holder) setTokenLock(tokenKey, holder);
+    };
 
     tokenChannel.on('broadcast', { event: 'token_move' }, ({ payload }) => {
       const movePayload = payload as {
@@ -425,7 +557,7 @@ export const useRealtime = () => {
       };
 
       if (lockPayload.sessionId !== sessionId) return;
-      setTokenLock(buildTokenKey(lockPayload.tokenType, lockPayload.tokenId), lockPayload.username);
+      holdLock(buildTokenKey(lockPayload.tokenType, lockPayload.tokenId), lockPayload.username);
     });
 
     tokenChannel.on('broadcast', { event: 'token_unlock' }, ({ payload }) => {
@@ -437,7 +569,54 @@ export const useRealtime = () => {
       };
 
       if (lockPayload.sessionId !== sessionId) return;
-      clearTokenLock(buildTokenKey(lockPayload.tokenType, lockPayload.tokenId));
+      releaseLock(buildTokenKey(lockPayload.tokenType, lockPayload.tokenId));
+    });
+
+    // Where a token is while someone still holds it. Shown, never saved.
+    tokenChannel.on('broadcast', { event: 'token_drag' }, ({ payload }) => {
+      const drag = payload as TokenDragPayload;
+      if (drag?.sessionId !== sessionId || typeof drag.mapId !== 'string' || !Array.isArray(drag.tokens)) return;
+      const tokens = drag.tokens.filter((token) =>
+        Number.isFinite(token?.x) && Number.isFinite(token?.y) &&
+        (token.tokenType === 'character' || token.tokenType === 'npc'));
+      useMapStore.getState().moveTokens(
+        drag.mapId,
+        tokens.map(({ tokenId, tokenType, x, y }) => ({ id: tokenId, type: tokenType, x, y }))
+      );
+      tokens.forEach(({ tokenId, tokenType }) => {
+        const tokenKey = buildTokenKey(tokenType, tokenId);
+        lastDragged.set(tokenKey, Date.now());
+        holdLock(tokenKey, drag.username);
+      });
+    });
+
+    tokenChannel.on('broadcast', { event: 'token_conditions' }, ({ payload }) => {
+      const update = payload as TokenConditionsPayload;
+      if (update?.sessionId !== sessionId) return;
+      if (update.tokenType !== 'character' && update.tokenType !== 'npc') return;
+      applyTokenConditions(update.tokenType, update.tokenId, cleanConditions(update.conditions));
+    });
+
+    tokenChannel.on('broadcast', { event: 'records_deleted' }, ({ payload }) => {
+      const deleted = payload as RecordsDeletedPayload;
+      if (deleted?.sessionId !== sessionId || !Array.isArray(deleted.ids)) return;
+      const remove = {
+        map: removeMap,
+        character: removeCharacter,
+        npc_instance: removeNPCInstance,
+        npc_template: useMapStore.getState().removeNPCTemplate,
+        player: removePlayer,
+        initiative_entry: removeEntry,
+      }[deleted.kind];
+      if (remove) deleted.ids.forEach((id) => remove(id));
+    });
+
+    tokenChannel.on('broadcast', { event: 'initiative_turn' }, ({ payload }) => {
+      const update = payload as InitiativeTurnPayload;
+      if (update?.sessionId !== sessionId) return;
+      const { turn } = update;
+      if (turn !== null && (!Number.isInteger(turn?.round) || (turn.entryId !== null && typeof turn.entryId !== 'string'))) return;
+      useInitiativeStore.getState().setTurn(turn && { entryId: turn.entryId, round: turn.round });
     });
 
     tokenChannel.on('broadcast', { event: 'chat_message' }, ({ payload }) => {
@@ -475,17 +654,9 @@ export const useRealtime = () => {
 
       if (rollPayload.sessionId !== sessionId) return;
       const roll = rollPayload.roll as DiceRoll;
-      const activeUser = currentUserRef.current;
-      if (roll.visibility === 'public') {
-        addDiceRoll(roll, false);
-        playDiceRollSound();
-      } else if (roll.visibility === 'gm_only' && activeUser?.isGm) {
-        addDiceRoll(roll, false);
-        playDiceRollSound();
-      } else if (roll.visibility === 'self' && roll.username === activeUser?.username) {
-        addDiceRoll(roll, false);
-        playDiceRollSound();
-      }
+      if (!canSeeRoll(roll, currentUserRef.current)) return;
+      addDiceRoll(roll, false);
+      announceOtherPlayersRoll(roll);
     });
 
     tokenChannel.on('broadcast', { event: 'dice_rolls_cleared' }, ({ payload }) => {
@@ -504,8 +675,11 @@ export const useRealtime = () => {
       };
 
       if (mapPayload.sessionId !== sessionId) return;
-      const nextMap = mapsRef.current.find((map) => map.id === mapPayload.mapId);
-      if (nextMap) {
+      const nextMap = useMapStore.getState().maps.find((map) => map.id === mapPayload.mapId);
+      if (!nextMap) {
+        // Not received yet: remember it, so it opens as soon as it arrives.
+        updateSession({ activeMapId: mapPayload.mapId });
+      } else if (useMapStore.getState().activeMap?.id !== nextMap.id) {
         setActiveMap(nextMap);
       }
     });
@@ -602,6 +776,11 @@ export const useRealtime = () => {
 
     return () => {
       cancelled = true;
+      highlightTimers.forEach((timer) => clearTimeout(timer));
+      highlightTimers.clear();
+      lockTimers.forEach((timer) => clearTimeout(timer));
+      lockTimers.clear();
+      turnTimers.forEach((timer) => clearTimeout(timer));
       if (channelRef.current) {
         supabase.removeChannel(channelRef.current);
         channelRef.current = null;
@@ -638,6 +817,7 @@ export const useRealtime = () => {
     addMessage,
     addDiceRoll,
     clearDiceRolls,
+    announceRemoteRoll,
     upsertEntry,
     removeEntry,
     addRollLog,

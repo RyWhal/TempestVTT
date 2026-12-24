@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { supabase, uploadFile, deleteFile, STORAGE_BUCKETS } from '../lib/supabase';
 import { useSessionStore } from '../stores/sessionStore';
 import { useMapStore } from '../stores/mapStore';
@@ -14,7 +14,12 @@ import {
 } from '../types';
 import { parseNPCHp, formatNPCHp } from '../lib/npcHp';
 import { nanoid } from 'nanoid';
-import { broadcastTokenMove } from '../lib/tokenBroadcast';
+import { getTokenPixelSize } from '../lib/tokenSizing';
+import { findOpenSpot, nextTokenName } from '../lib/tokenSpawn';
+import { broadcastRecordsDeleted, broadcastTokenMove } from '../lib/tokenBroadcast';
+import { changedBack, saveLatest, writeKeys } from '../lib/writeQueue';
+import { useShallow } from 'zustand/react/shallow';
+import { getOwnedStoragePath } from '../lib/storagePaths';
 
 export const useNPCs = () => {
   const session = useSessionStore((state) => state.session);
@@ -29,7 +34,19 @@ export const useNPCs = () => {
     updateNPCInstance,
     removeNPCInstance,
     moveNPCInstance,
-  } = useMapStore();
+  } = useMapStore(
+    useShallow((state) => ({
+      npcTemplates: state.npcTemplates,
+      npcInstances: state.npcInstances,
+      addNPCTemplate: state.addNPCTemplate,
+      updateNPCTemplate: state.updateNPCTemplate,
+      removeNPCTemplate: state.removeNPCTemplate,
+      addNPCInstance: state.addNPCInstance,
+      updateNPCInstance: state.updateNPCInstance,
+      removeNPCInstance: state.removeNPCInstance,
+      moveNPCInstance: state.moveNPCInstance,
+    }))
+  );
   const renameInitiativeSource = useInitiativeStore((state) => state.renameSource);
 
   /**
@@ -150,13 +167,23 @@ export const useNPCs = () => {
           return { success: false, error: error.message };
         }
 
-        // Delete token if exists
-        if (template.tokenUrl) {
-          const storagePath = template.tokenUrl.split('/').slice(-3).join('/');
+        // Placed NPCs copy the template's token URL and outlive the template
+        // (template_id is ON DELETE SET NULL), so keep the file while any of
+        // them still shows it. Never delete files this session did not upload.
+        const stillInUse = useMapStore
+          .getState()
+          .npcInstances.some((instance) => instance.tokenUrl === template.tokenUrl);
+        const storagePath = stillInUse
+          ? null
+          : getOwnedStoragePath(STORAGE_BUCKETS.TOKENS, template.tokenUrl, `npcs/${template.sessionId}/`);
+        if (storagePath) {
           await deleteFile(STORAGE_BUCKETS.TOKENS, storagePath);
         }
 
         removeNPCTemplate(templateId);
+        void broadcastRecordsDeleted({
+          sessionId: template.sessionId, kind: 'npc_template', ids: [templateId],
+        });
         return { success: true };
       } catch (error) {
         return {
@@ -191,12 +218,9 @@ export const useNPCs = () => {
       }
 
       try {
-        // Count existing instances of this template to auto-name
-        const existingCount = npcInstances.filter(
-          (i) => i.templateId === templateId && i.mapId === activeMap.id
-        ).length;
-
-        const displayName = customName || `${template.name}-${existingCount + 1}`;
+        const onThisMap = useMapStore.getState().npcInstances.filter((i) => i.mapId === activeMap.id);
+        const displayName = customName ||
+          nextTokenName(template.name, onThisMap.map((i) => i.displayName ?? ''));
 
         const hpState = parseNPCHp(template.notes, 30);
         const instanceNotes = formatNPCHp(hpState.hp, hpState.maxHp, hpState.notes);
@@ -233,7 +257,56 @@ export const useNPCs = () => {
         };
       }
     },
-    [session, activeMap, npcTemplates, npcInstances, addNPCInstance]
+    [session, activeMap, npcTemplates, addNPCInstance]
+  );
+
+  /** Put another of the same NPC beside it: same look, size and maximum HP. */
+  const duplicateNPC = useCallback(
+    async (instanceId: string): Promise<{ success: boolean; instance?: NPCInstance; error?: string }> => {
+      const { npcInstances: all, maps } = useMapStore.getState();
+      const original = all.find((i) => i.id === instanceId);
+      const map = maps.find((m) => m.id === original?.mapId);
+      if (!session || !original || !map) return { success: false, error: 'NPC not found' };
+
+      const onThisMap = all.filter((i) => i.mapId === original.mapId);
+      const spot = findOpenSpot(
+        { x: original.positionX, y: original.positionY },
+        onThisMap.map((i) => ({ x: i.positionX, y: i.positionY })),
+        getTokenPixelSize({
+          gridCellSize: map.gridCellSize, tokenSizeOverrideEnabled: map.tokenSizeOverrideEnabled,
+          mediumTokenSizePx: map.mediumTokenSizePx, size: original.size || 'medium',
+        }),
+        map
+      );
+      const hp = parseNPCHp(original.notes, 30);
+
+      try {
+        const { data, error } = await supabase
+          .from('npc_instances')
+          .insert({
+            session_id: session.id,
+            map_id: original.mapId,
+            template_id: original.templateId,
+            display_name: nextTokenName(original.displayName || 'NPC', onThisMap.map((i) => i.displayName ?? '')),
+            token_url: original.tokenUrl,
+            size: original.size,
+            position_x: spot.x,
+            position_y: spot.y,
+            is_visible: original.isVisible,
+            notes: formatNPCHp(hp.maxHp, hp.maxHp, hp.notes),
+          })
+          .select()
+          .single();
+        if (error || !data) return { success: false, error: error?.message || 'Failed to copy NPC' };
+
+        const instance = dbNPCInstanceToNPCInstance(data as DbNPCInstance);
+        addNPCInstance(instance);
+        return { success: true, instance };
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+      }
+    },
+    [session, addNPCInstance]
   );
 
   /**
@@ -244,6 +317,14 @@ export const useNPCs = () => {
       instanceId: string,
       updates: Partial<Pick<NPCInstance, 'displayName' | 'size' | 'isVisible' | 'notes' | 'statusRingColor'>>
     ): Promise<{ success: boolean; error?: string }> => {
+      // Show it at once; put back only what this edit changed if saving fails.
+      const before = useMapStore.getState().npcInstances.find((i) => i.id === instanceId);
+      const revert = () => {
+        const now = useMapStore.getState().npcInstances.find((i) => i.id === instanceId);
+        if (before && now) updateNPCInstance(instanceId, changedBack(before, now, updates));
+      };
+      updateNPCInstance(instanceId, updates);
+
       try {
         const dbUpdates: Record<string, unknown> = {};
         if (updates.displayName !== undefined) dbUpdates.display_name = updates.displayName;
@@ -258,6 +339,7 @@ export const useNPCs = () => {
           .eq('id', instanceId);
 
         if (error) {
+          revert();
           return { success: false, error: error.message };
         }
 
@@ -285,14 +367,13 @@ export const useNPCs = () => {
           }
         }
 
-        updateNPCInstance(instanceId, updates);
-
         if (initiativeErrorMessage) {
           return { success: false, error: initiativeErrorMessage };
         }
 
         return { success: true };
       } catch (error) {
+        revert();
         return {
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error',
@@ -330,43 +411,34 @@ export const useNPCs = () => {
         return { success: false, error: 'Not in a session' };
       }
 
-      // Optimistic update
-      const instance = npcInstances.find((i) => i.id === instanceId);
-      moveNPCInstance(instanceId, x, y, instance?.mapId);
+      const instance = useMapStore.getState().npcInstances.find((i) => i.id === instanceId);
+      if (!instance) return { success: false, error: 'NPC not found' };
 
-      try {
-        const { error } = await supabase
-          .from('npc_instances')
-          .update({ position_x: x, position_y: y })
-          .eq('id', instanceId);
-
-        if (error) {
-          // Revert on error
-          const original = npcInstances.find((i) => i.id === instanceId);
-          if (original) {
-            moveNPCInstance(instanceId, original.positionX, original.positionY, original.mapId);
-          }
-          return { success: false, error: error.message };
-        }
-
-        await broadcastTokenMove({
-          sessionId: session.id,
-          tokenId: instanceId,
-          tokenType: 'npc',
-          mapId: instance?.mapId,
-          x,
-          y,
+      const announcePosition = (position: { x: number; y: number }) =>
+        void broadcastTokenMove({
+          sessionId: session.id, tokenId: instanceId, tokenType: 'npc', mapId: instance.mapId, ...position,
         });
 
-        return { success: true };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        };
-      }
+      const result = await saveLatest(writeKeys.npcPosition(instanceId), {
+        current: { x: instance.positionX, y: instance.positionY },
+        next: { x, y },
+        apply: (position) => moveNPCInstance(instanceId, position.x, position.y, instance.mapId),
+        persist: async (position) => {
+          const { error } = await supabase
+            .from('npc_instances')
+            .update({ position_x: position.x, position_y: position.y })
+            .eq('id', instanceId);
+          return error?.message ?? null;
+        },
+      });
+
+      // On failure others may have watched the drag live; show them it went back.
+      const actual = useMapStore.getState().npcInstances.find((i) => i.id === instanceId);
+      if (result.success) announcePosition({ x, y });
+      else if (actual) announcePosition({ x: actual.positionX, y: actual.positionY });
+      return result;
     },
-    [session, npcInstances, moveNPCInstance]
+    [session, moveNPCInstance]
   );
 
   /**
@@ -385,6 +457,9 @@ export const useNPCs = () => {
         }
 
         removeNPCInstance(instanceId);
+        if (session) {
+          void broadcastRecordsDeleted({ sessionId: session.id, kind: 'npc_instance', ids: [instanceId] });
+        }
         return { success: true };
       } catch (error) {
         return {
@@ -393,13 +468,15 @@ export const useNPCs = () => {
         };
       }
     },
-    [removeNPCInstance]
+    [session, removeNPCInstance]
   );
 
   // Get NPCs on current map
-  const currentMapNPCs = activeMap
-    ? npcInstances.filter((i) => i.mapId === activeMap.id)
-    : [];
+  const activeMapId = activeMap?.id;
+  const currentMapNPCs = useMemo(
+    () => (activeMapId ? npcInstances.filter((i) => i.mapId === activeMapId) : []),
+    [npcInstances, activeMapId]
+  );
 
   return {
     npcTemplates,
@@ -409,6 +486,7 @@ export const useNPCs = () => {
     updateNPCTemplateDetails,
     deleteNPCTemplate,
     addNPCToMap,
+    duplicateNPC,
     updateNPCInstanceDetails,
     toggleNPCVisibility,
     moveNPCPosition,

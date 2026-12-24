@@ -13,6 +13,8 @@ interface SessionState {
   session: Session | null;
   currentUser: CurrentUser | null;
   players: SessionPlayer[];
+  /** Usernames with the table open right now, from realtime presence. */
+  onlineUsernames: string[];
 
   // Connection status
   connectionStatus: 'connected' | 'connecting' | 'reconnecting' | 'disconnected';
@@ -22,7 +24,10 @@ interface SessionState {
   updateSession: (updates: Partial<Session>) => void;
   setCurrentUser: (user: CurrentUser | null) => void;
   updateCurrentUser: (updates: Partial<CurrentUser>) => void;
+  /** Make this client's GM powers match the session's GM seat. */
+  reconcileGmRole: () => void;
   setPlayers: (players: SessionPlayer[]) => void;
+  setOnlineUsernames: (usernames: string[]) => void;
   addPlayer: (player: SessionPlayer) => void;
   removePlayer: (playerId: string) => void;
   updatePlayer: (playerId: string, updates: Partial<SessionPlayer>) => void;
@@ -37,6 +42,7 @@ export const useSessionStore = create<SessionState>()(
       session: null,
       currentUser: null,
       players: [],
+      onlineUsernames: [],
       connectionStatus: 'disconnected',
 
       // Actions
@@ -56,7 +62,21 @@ export const useSessionStore = create<SessionState>()(
             : null,
         })),
 
+      reconcileGmRole: () =>
+        set((state) => {
+          // A session restored from local storage has no GM field until it loads.
+          if (!state.session || !state.currentUser || state.session.currentGmUsername === undefined) {
+            return state;
+          }
+          const isGm = state.session.currentGmUsername === state.currentUser.username;
+          return isGm === state.currentUser.isGm
+            ? state
+            : { currentUser: { ...state.currentUser, isGm } };
+        }),
+
       setPlayers: (players) => set({ players }),
+
+      setOnlineUsernames: (onlineUsernames) => set({ onlineUsernames }),
 
       addPlayer: (player) =>
         set((state) => ({
@@ -82,6 +102,7 @@ export const useSessionStore = create<SessionState>()(
           session: null,
           currentUser: null,
           players: [],
+          onlineUsernames: [],
           connectionStatus: 'disconnected',
         }),
     }),

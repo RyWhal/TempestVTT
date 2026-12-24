@@ -4,12 +4,14 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useChatStore } from '../stores/chatStore';
 import { dbChatMessageToChatMessage, dbDiceRollToDiceRoll, type DbChatMessage, type DbDiceRoll } from '../types';
 import { createRollResults } from '../lib/dice';
+import { canSeeRoll } from '../lib/rollVisibility';
 import {
   broadcastChatMessage,
   broadcastDiceRoll,
   broadcastDiceRollHistoryCleared,
 } from '../lib/tokenBroadcast';
 import type { RollMode, RollVisibility, PlotDieResult, RollResults } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 interface RollDiceOptions {
   visibility?: RollVisibility;
@@ -36,7 +38,16 @@ export const useChat = () => {
     addDiceRoll,
     clearDiceRolls,
     resetUnread,
-  } = useChatStore();
+  } = useChatStore(
+    useShallow((state) => ({
+      messages: state.messages,
+      diceRolls: state.diceRolls,
+      addMessage: state.addMessage,
+      addDiceRoll: state.addDiceRoll,
+      clearDiceRolls: state.clearDiceRolls,
+      resetUnread: state.resetUnread,
+    }))
+  );
 
   /**
    * Send a chat message
@@ -134,14 +145,12 @@ export const useChat = () => {
 
         if (data) {
           const roll = dbDiceRollToDiceRoll(data as DbDiceRoll);
+          if (canSeeRoll(roll, currentUser)) addDiceRoll(roll);
+          // The broadcast is a fast path that reaches every screen at the table,
+          // so only public rolls take it. The GM gets the others from the database.
           if (roll.visibility === 'public') {
-            addDiceRoll(roll);
-          } else if (roll.visibility === 'gm_only' && currentUser.isGm) {
-            addDiceRoll(roll);
-          } else if (roll.visibility === 'self' && roll.username === currentUser.username) {
-            addDiceRoll(roll);
+            detachBroadcast('dice', broadcastDiceRoll({ sessionId: session.id, roll }));
           }
-          detachBroadcast('dice', broadcastDiceRoll({ sessionId: session.id, roll }));
         }
 
         return { success: true, results };

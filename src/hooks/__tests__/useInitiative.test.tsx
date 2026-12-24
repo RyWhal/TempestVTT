@@ -52,6 +52,9 @@ const {
     entries: [],
     rollLogs: [],
     setEntries: vi.fn(),
+    setTurn: vi.fn(),
+    upsertEntry: vi.fn(),
+    removeEntry: vi.fn(),
   },
   existingEntryLookup: vi.fn(),
   updateEntryById: vi.fn(),
@@ -71,12 +74,17 @@ vi.mock('../../stores/sessionStore', () => ({
 }));
 
 vi.mock('../../stores/mapStore', () => ({
-  useMapStore: (selector: (state: typeof mockMapState) => unknown) => selector(mockMapState),
+  useMapStore: Object.assign(
+    (selector: (state: typeof mockMapState) => unknown) => selector(mockMapState),
+    { getState: () => mockMapState }
+  ),
 }));
 
 vi.mock('../../stores/initiativeStore', () => ({
-  useInitiativeStore: (selector: (state: typeof mockInitiativeState) => unknown) =>
-    selector(mockInitiativeState),
+  useInitiativeStore: Object.assign(
+    (selector: (state: typeof mockInitiativeState) => unknown) => selector(mockInitiativeState),
+    { getState: () => mockInitiativeState }
+  ),
 }));
 
 describe('useInitiative', () => {
