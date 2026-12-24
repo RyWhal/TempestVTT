@@ -2,6 +2,9 @@
 
 Vite + React + TypeScript + Konva, Supabase backend, deployed on Cloudflare Pages. Setup and deploy guide: SETUP.md.
 
+## Deploying
+Cloudflare Pages project `tempestvtt` in Ryan's personal account (`02c170ea18abca2d822be15c5961ea58`), checked 2026-12-23. A push to `main` deploys tempesttable.com; a push to any other branch builds a preview. Both use the live Supabase project.
+
 ## Running checks
 - Node 22 is pinned in `.node-version` (Cloudflare Pages also reads it). Prefix commands with `fnm exec --using=22 --`.
 - `npx tsc -b`, `npx vitest run`, `npm run build`.
@@ -13,7 +16,7 @@ The `tempestvtt-offline` preview in `../.claude/launch.json` (the `~/dev` worksp
 ## Database
 - Migrations are in `supabase/migrations/`. Most were applied by hand in the SQL Editor, so the Supabase migration history is incomplete. Check the live schema before assuming a migration has or hasn't run.
 - Apply a migration only with the user's OK. Migration 020 must be live before a frontend build that depends on it is deployed.
-- 021 and 022 were written on 2026-12-23 and not applied then. The frontend works before and after either. 021 is additive. 022 closes every table to people who have not joined it: apply it only after 021 is live, the matching frontend is deployed and anonymous sign-ins are on in Supabase. `supabase/rollback/` undoes 022.
+- 021 went live on 2026-12-23. 022 was not applied then; the frontend works before and after it. 022 closes every table to people who have not joined it: apply it only once a frontend with `src/lib/membership.ts` is deployed and anonymous sign-ins are on in Supabase. `supabase/rollback/` undoes 022.
 - `supabase/tests/members_only.mjs` checks both against an in-memory Postgres; its header says how to run it.
 
 ## Design rules

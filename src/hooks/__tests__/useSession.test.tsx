@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetSessionLoadQueueForTests, runDedupedSessionLoad, useSession } from '../useSession';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Session } from '../../types';
+import { ensureSignedIn, enterTable } from '../../lib/membership';
 
 const { fromMock } = vi.hoisted(() => ({
   fromMock: vi.fn(),
@@ -119,6 +120,46 @@ describe('useSession.createSession', () => {
     });
     expect(useSessionStore.getState().session).toBeNull();
     expect(useSessionStore.getState().currentUser).toBeNull();
+  });
+
+  const renderSession = () => {
+    let hook: ReturnType<typeof useSession> | null = null;
+    const Harness = () => {
+      hook = useSession();
+      return null;
+    };
+    renderToString(<Harness />);
+    return hook as unknown as ReturnType<typeof useSession>;
+  };
+  /** A query whose every step chains and whose end resolves to `result`. */
+  const query = (result: { data: unknown; error: unknown }) => {
+    const chain: Record<string, unknown> = {
+      then: (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve),
+    };
+    for (const step of ['select', 'eq', 'order', 'insert', 'update', 'single', 'maybeSingle']) chain[step] = () => chain;
+    return chain;
+  };
+  const row = { id: 's9', code: 'JOIN12', name: 'Open Table', current_gm_username: 'Goober' };
+
+  it('still joins an open table when signing in fails', async () => {
+    vi.mocked(enterTable).mockResolvedValueOnce('Too many people have joined');
+    fromMock.mockImplementation((table: string) =>
+      query({ data: table === 'sessions' ? row : { id: 'p9', is_gm: true }, error: null }));
+    expect(await renderSession().joinSession('JOIN12', 'Goober', { hydrateSession: false })).toEqual({ success: true });
+  });
+
+  it('says why signing in failed when the table cannot be reached', async () => {
+    vi.mocked(enterTable).mockResolvedValueOnce('Too many people have joined');
+    fromMock.mockImplementation(() => query({ data: null, error: { message: 'no rows' } }));
+    const result = await renderSession().joinSession('JOIN12', 'Goober', { hydrateSession: false });
+    expect(result).toEqual({ success: false, error: 'Too many people have joined' });
+  });
+
+  it('says why signing in failed when a table cannot be made', async () => {
+    vi.mocked(ensureSignedIn).mockResolvedValueOnce('Too many people have joined');
+    fromMock.mockImplementation(() => query({ data: null, error: { message: 'row-level security' } }));
+    const result = await renderSession().createSession('Table', 'Goober', { activateSession: false });
+    expect(result).toMatchObject({ success: false, error: 'Too many people have joined' });
   });
 
   it('can join a session without blocking on the full hydration query fanout', async () => {

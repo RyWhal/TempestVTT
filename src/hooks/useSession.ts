@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { supabase } from '../lib/supabase';
-import { createTable, enterTable, leaveTable } from '../lib/membership';
+import { createTable, ensureSignedIn, enterTable, leaveTable } from '../lib/membership';
 import { canSeeRoll, visibleRollsFilter } from '../lib/rollVisibility';
 import { generateSessionCode } from '../lib/sessionCode';
 import { useSessionStore } from '../stores/sessionStore';
@@ -148,7 +148,9 @@ export const useSession = () => {
     }> => {
       try {
         const activateSession = options?.activateSession ?? true;
-        const made = await createTable(sessionName, username);
+        // A failed sign-in only matters if the table then can't be reached.
+        const problem = await ensureSignedIn();
+        const made = problem ? null : await createTable(sessionName, username);
         if (made) {
           if ('error' in made) return { success: false, error: made.error };
           const session = dbSessionToSession(made.session);
@@ -160,7 +162,7 @@ export const useSession = () => {
           return { success: true, code: session.code, session, currentUser: creator };
         }
 
-        // The database has no create_table yet (migration 021).
+        // No create_table yet (migration 021), or nobody is signed in.
         let code = generateSessionCode();
         let attempts = 0;
         while (attempts < 5) {
@@ -186,7 +188,7 @@ export const useSession = () => {
           .single();
 
         if (sessionError || !sessionData) {
-          return { success: false, error: sessionError?.message || 'Failed to create session' };
+          return { success: false, error: problem || sessionError?.message || 'Failed to create session' };
         }
 
         const newSession = dbSessionToSession(sessionData as DbSession);
@@ -233,7 +235,6 @@ export const useSession = () => {
       try {
         const hydrateSession = options?.hydrateSession ?? true;
         const problem = await enterTable(code, username);
-        if (problem) return { success: false, error: problem };
         const { data: sessionData, error: sessionError } = await supabase
           .from('sessions')
           .select('*')
@@ -241,7 +242,7 @@ export const useSession = () => {
           .single();
 
         if (sessionError || !sessionData) {
-          return { success: false, error: 'Session not found' };
+          return { success: false, error: problem || 'Session not found' };
         }
 
         const joinedSession = dbSessionToSession(sessionData as DbSession);
